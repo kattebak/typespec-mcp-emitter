@@ -111,13 +111,14 @@ Every operation is a tool unless `@notTool` covers it. These mistakes in a decor
 
 These fail when the emitter runs, and then it writes no files. `tsp compile --no-emit` doesn't report them:
 
-| Code                       | Cause                                                                                                           |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `duplicate-tool-name`      | Two tools in one service have the same name. The message names both operations. Give one of them a `@toolName`. |
-| `missing-tool-description` | A tool has neither `@toolDescription` nor `@doc`.                                                               |
-| `body-not-json`            | The request body is not `application/json`, for example multipart, bytes or text.                               |
-| `body-not-object`          | The body is an array or a scalar, so it cannot merge into one object.                                           |
-| `input-name-clash`         | A path, query or header parameter has the same name as a body property.                                         |
+| Code                       | Cause                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `duplicate-tool-name`      | Two tools in one service have the same name. The message names both operations. Give one of them a `@toolName`.                                   |
+| `missing-tool-description` | A tool has neither `@toolDescription` nor `@doc`.                                                                                                 |
+| `body-not-json`            | The request body is not `application/json`, for example multipart, bytes or text.                                                                 |
+| `body-not-object`          | The body is an array or a scalar, so it cannot merge into one object.                                                                             |
+| `input-name-clash`         | A path, query or header parameter has the same name as a body property.                                                                           |
+| `recursive-input`          | The input refers to itself, and a model in it `extends` another or its body takes extra fields (`...Record<>`). The tool would miss those fields. |
 
 ## Output
 

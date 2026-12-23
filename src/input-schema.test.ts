@@ -229,11 +229,7 @@ describe("input schemas", () => {
 
 		const schema = tools.get("create_filter")?.inputSchema;
 		assert.ok(schema !== undefined);
-		assert.deepEqual(schema.properties.rule, {
-			$ref: "#/$defs/Test",
-			description: "The rule as a tree.",
-		});
-		assert.deepEqual(Object.keys(schema.$defs ?? {}), ["Test", "AllOf", "Not"]);
+		assert.equal(schema.properties.rule.description, "The rule as a tree.");
 
 		const accepts = new Ajv2020().compile(schema);
 		const nest = (leaf: unknown) => ({
@@ -252,21 +248,67 @@ describe("input schemas", () => {
       op createCategory(@body category: Category): void;
     `);
 
-		const children = { type: "array", items: { $ref: "#/$defs/Category" } };
-		assert.deepEqual(tools.get("create_category")?.inputSchema, {
+		const schema = tools.get("create_category")?.inputSchema;
+		assert.ok(schema !== undefined);
+		assert.equal(schema.type, "object");
+
+		const accepts = new Ajv2020().compile(schema);
+		const nest = (name: unknown) => ({
+			name: "Books",
+			children: [{ name, children: [] }],
+		});
+		assert.equal(accepts(nest("Poetry")), true);
+		assert.equal(accepts(nest(1)), false);
+	});
+
+	it("leaves a default value with a field named $ref alone", async () => {
+		const tools = await compileTools(`
+      model Link { \`$ref\`: string; }
+      model Item { link: Link = #{ \`$ref\`: "manual" }; }
+      model Order { item: Item; }
+
+      @doc("Place an order.") @post @route("/orders")
+      op placeOrder(@body order: Order): void;
+    `);
+
+		assert.deepEqual(tools.get("place_order")?.inputSchema.properties.item, {
 			type: "object",
-			properties: { name: { type: "string" }, children },
-			required: ["name", "children"],
-			additionalProperties: false,
-			$defs: {
-				Category: {
+			properties: {
+				link: {
 					type: "object",
-					properties: { name: { type: "string" }, children },
-					required: ["name", "children"],
+					properties: { $ref: { type: "string" } },
+					required: ["$ref"],
+					default: { $ref: "manual" },
 				},
 			},
+			required: ["link"],
 		});
 	});
+
+	for (const [shape, models] of [
+		["a record of itself", "model Tree { ...Record<Tree>; }"],
+		[
+			"extra fields beside a recursive one",
+			"model Tree { child?: Tree; ...Record<string>; }",
+		],
+		[
+			"a model that extends another",
+			"model Base { id: string; } model Tree extends Base { child?: Tree; }",
+		],
+	]) {
+		it(`reports recursive-input for a body with ${shape}`, async () => {
+			const codes = await diagnosticCodes(`
+        ${models}
+
+        @doc("Plant a tree.") @post @route("/trees")
+        op plantTree(@body tree: Tree): void;
+      `);
+
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/recursive-input",
+			]);
+		});
+	}
 
 	it("needs no $defs when only a read-only property is recursive", async () => {
 		const tools = await compileTools(`

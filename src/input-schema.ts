@@ -20,6 +20,8 @@ export type InputSchema = JsonObject & {
 };
 
 const PARAMETER_LOCATIONS = new Set(["path", "query", "header"]);
+const SCHEMA_KEYS = ["items", "additionalProperties", "not"];
+const SCHEMA_LIST_KEYS = ["allOf", "anyOf", "oneOf", "prefixItems"];
 
 function isJsonObject(value: unknown): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -41,16 +43,25 @@ function child(value: unknown, key: string): JsonObject {
 	return next;
 }
 
-function refsIn(value: unknown): string[] {
-	if (Array.isArray(value)) {
-		return value.flatMap(refsIn);
-	}
-	if (!isJsonObject(value) || isReadOnly(value)) {
-		return [];
-	}
-	return Object.entries(value).flatMap(([key, member]) =>
-		key === "$ref" && isString(member) ? [member] : refsIn(member),
-	);
+function writableProperties(schema: JsonObject): [string, unknown][] {
+	return isJsonObject(schema.properties)
+		? Object.entries(schema.properties).filter(
+				([, property]) => !isReadOnly(property),
+			)
+		: [];
+}
+
+/** Reads only the places that hold a schema: a default or an example may have a field named $ref. */
+function refsIn(schema: JsonObject): string[] {
+	const members = [
+		...SCHEMA_KEYS.map((key) => schema[key]),
+		...SCHEMA_LIST_KEYS.flatMap((key) => schema[key]),
+		...writableProperties(schema).map(([, property]) => property),
+	];
+	return [
+		...(isString(schema.$ref) ? [schema.$ref] : []),
+		...members.filter(isJsonObject).flatMap(refsIn),
+	];
 }
 
 export async function getOpenApiDocuments(
@@ -73,6 +84,7 @@ export async function getOpenApiDocuments(
 
 export class SchemaFlattener {
 	readonly defs = new Map<string, JsonObject>();
+	dropsBaseModel = false;
 
 	constructor(private readonly document: JsonObject) {}
 
@@ -111,6 +123,9 @@ export class SchemaFlattener {
 
 		const { allOf, ...rest } = siblings;
 		if (Array.isArray(allOf) && allOf.length === 1 && isJsonObject(allOf[0])) {
+			if (rest.type !== undefined) {
+				this.dropsBaseModel = true;
+			}
 			return {
 				...this.unfold(allOf[0]),
 				...this.flattenMembers(rest),
@@ -151,23 +166,23 @@ export class SchemaFlattener {
 
 	private flattenMembers(schema: JsonObject): JsonObject {
 		const result: JsonObject = Object.fromEntries(Object.entries(schema));
-		for (const key of ["items", "additionalProperties", "not"]) {
+		for (const key of SCHEMA_KEYS) {
 			if (isJsonObject(schema[key])) {
 				result[key] = this.flatten(schema[key]);
 			}
 		}
-		for (const key of ["allOf", "anyOf", "oneOf", "prefixItems"]) {
+		for (const key of SCHEMA_LIST_KEYS) {
 			if (Array.isArray(schema[key])) {
 				result[key] = this.flattenValue(schema[key]);
 			}
 		}
 		if (isJsonObject(schema.properties)) {
-			const writable = Object.entries(schema.properties)
-				.filter(([, property]) => !isReadOnly(property))
-				.map(([name, property]): [string, unknown] => [
+			const writable = writableProperties(schema).map(
+				([name, property]): [string, unknown] => [
 					name,
 					this.flattenValue(property),
-				]);
+				],
+			);
 			result.properties = Object.fromEntries(writable);
 			if (Array.isArray(schema.required)) {
 				const names = new Set(writable.map(([name]) => name));
@@ -229,6 +244,7 @@ export function deriveInputSchema(
 		}
 	}
 
+	let dropsExtraFields = false;
 	const body = httpOperation.parameters.body;
 	if (body !== undefined) {
 		const isJson =
@@ -271,6 +287,7 @@ export function deriveInputSchema(
 			return [inputSchema, diagnostics.diagnostics];
 		}
 
+		dropsExtraFields = isJsonObject(bodySchema.additionalProperties);
 		if (isString(bodySchema.description)) {
 			inputSchema.description = bodySchema.description;
 		}
@@ -298,6 +315,20 @@ export function deriveInputSchema(
 	}
 
 	if (flattener.defs.size > 0) {
+		if (flattener.dropsBaseModel || dropsExtraFields) {
+			diagnostics.add(
+				createDiagnostic({
+					code: "recursive-input",
+					target: operation,
+					format: {
+						operation: getTypeName(operation),
+						part: flattener.dropsBaseModel
+							? "a model that extends another"
+							: "a body with extra fields of any name",
+					},
+				}),
+			);
+		}
 		inputSchema.$defs = Object.fromEntries(flattener.defs);
 	}
 
