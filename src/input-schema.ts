@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
 	createDiagnosticCollector,
 	type Diagnostic,
@@ -68,6 +69,10 @@ const UNCARRIED_PARTS = new Map([
 	["allOf", "a model that extends another"],
 	["discriminator", "a model with @discriminator"],
 	["oneOf", "a body that is a union"],
+	[
+		"request",
+		"a request that one flat input can't match, such as an optional body with required fields, or a cookie",
+	],
 ]);
 
 function isJsonObject(value: unknown): value is JsonObject {
@@ -125,7 +130,9 @@ function refsIn(schema: JsonObject): string[] {
 	const members = [
 		...SCHEMA_KEYS.map((key) => schema[key]),
 		...SCHEMA_LIST_KEYS.flatMap((key) => schema[key]),
-		...writableProperties(schema).map(([, property]) => property),
+		...(isJsonObject(schema.properties)
+			? Object.values(schema.properties)
+			: []),
 	];
 	return [
 		...(isString(schema.$ref) ? [schema.$ref] : []),
@@ -205,14 +212,23 @@ export class SchemaFlattener {
 		return this.flattenMembers(siblings);
 	}
 
+	/** Whether the schema leads to a $ref that leads back to itself. Read-only properties count: 1.2.0 refused those too. */
+	holdsRecursion(schema: JsonObject): boolean {
+		return [...this.reach(schema)].some((ref) => this.isRecursive(ref));
+	}
+
 	private isRecursive(ref: string): boolean {
-		const reached = new Set(refsIn(this.resolve(ref)));
+		return this.reach(this.resolve(ref)).has(ref);
+	}
+
+	private reach(schema: JsonObject): Set<string> {
+		const reached = new Set(refsIn(schema));
 		for (const next of reached) {
 			for (const found of refsIn(this.resolve(next))) {
 				reached.add(found);
 			}
 		}
-		return reached.has(ref);
+		return reached;
 	}
 
 	private define(ref: string): string {
@@ -280,6 +296,24 @@ function isObjectSchema(schema: JsonObject): boolean {
 	return schema.type === "object" || isJsonObject(schema.properties);
 }
 
+/** Whether the tool takes exactly the fields this operation sends, and requires none that the request can leave out. */
+function matchesRequest(
+	{ properties, required }: InputSchema,
+	{ parameters, body }: HttpOperation["parameters"],
+	bodyNames: string[],
+): boolean {
+	const names = [...parameters.map(({ name }) => name), ...bodyNames];
+	const omittable = [
+		...parameters.filter(({ param }) => param.optional).map(({ name }) => name),
+		...(body?.property?.optional ? bodyNames : []),
+	];
+	return (
+		(body === undefined || body.type.kind === "Model") &&
+		isDeepStrictEqual(names.sort(), Object.keys(properties).sort()) &&
+		!omittable.some((name) => required.includes(name))
+	);
+}
+
 export function deriveInputSchema(
 	document: JsonObject,
 	httpOperation: HttpOperation,
@@ -295,6 +329,8 @@ export function deriveInputSchema(
 		additionalProperties: false,
 	};
 
+	let recursive = false;
+	let bodyNames: string[] = [];
 	const parameters = Array.isArray(openApiOperation.parameters)
 		? openApiOperation.parameters.filter(isJsonObject)
 		: [];
@@ -309,7 +345,9 @@ export function deriveInputSchema(
 		) {
 			continue;
 		}
-		const schema = flattener.flatten(child(parameter, "schema"));
+		const parameterSchema = child(parameter, "schema");
+		recursive ||= flattener.holdsRecursion(parameterSchema);
+		const schema = flattener.flatten(parameterSchema);
 		inputSchema.properties[parameter.name] = isString(parameter.description)
 			? { ...schema, description: parameter.description }
 			: schema;
@@ -346,9 +384,9 @@ export function deriveInputSchema(
 				: requestBody,
 			"content",
 		);
-		const bodySchema = flattener.unfold(
-			child(child(content, "application/json"), "schema"),
-		);
+		const mediaSchema = child(child(content, "application/json"), "schema");
+		recursive ||= flattener.holdsRecursion(mediaSchema);
+		const bodySchema = flattener.unfold(mediaSchema);
 		if (!isObjectSchema(bodySchema)) {
 			diagnostics.add(
 				createDiagnostic({
@@ -367,6 +405,7 @@ export function deriveInputSchema(
 		const bodyProperties = isJsonObject(bodySchema.properties)
 			? bodySchema.properties
 			: {};
+		bodyNames = Object.keys(bodyProperties);
 		for (const [name, property] of Object.entries(bodyProperties)) {
 			if (name in inputSchema.properties) {
 				diagnostics.add(
@@ -387,7 +426,10 @@ export function deriveInputSchema(
 		}
 	}
 
-	if (flattener.defs.size > 0) {
+	if (recursive) {
+		if (!matchesRequest(inputSchema, httpOperation.parameters, bodyNames)) {
+			flattener.uncarried ??= "request";
+		}
 		const { uncarried } = flattener;
 		if (uncarried !== undefined) {
 			diagnostics.add(
@@ -401,6 +443,8 @@ export function deriveInputSchema(
 				}),
 			);
 		}
+	}
+	if (flattener.defs.size > 0) {
 		inputSchema.$defs = Object.fromEntries(flattener.defs);
 	}
 

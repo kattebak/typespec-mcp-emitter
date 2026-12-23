@@ -100,10 +100,9 @@ describe("SchemaFlattener", () => {
 		assert.equal(flattener.uncarried, "contains");
 	});
 
-	it("knows both keywords that Record<never> can give", () => {
+	it("knows the keyword that Record<never> gives from TypeSpec 1.19 on", () => {
 		const flattener = new SchemaFlattener({});
 
-		flattener.flatten({ type: "object", additionalProperties: { not: {} } });
 		flattener.flatten({ type: "object", unevaluatedProperties: { not: {} } });
 
 		assert.equal(flattener.uncarried, undefined);
@@ -340,6 +339,10 @@ describe("input schemas", () => {
 			"a model that extends another",
 			"model Base { id: string; } model Tree extends Base { child?: Tree; }",
 		],
+		[
+			"a base model, recursive only in a read-only property",
+			"model Base { id: string; } model Tree extends Base { @visibility(Lifecycle.Read) children: Tree[]; }",
+		],
 	]) {
 		it(`reports recursive-input for a body with ${shape}`, async () => {
 			const codes = await diagnosticCodes(`
@@ -354,6 +357,57 @@ describe("input schemas", () => {
 			]);
 		});
 	}
+
+	for (const [shape, parameters] of [
+		["an optional body with required fields", "@body tree?: Tree"],
+		["an optional path parameter", "@path id?: string, @body tree: Tree"],
+		["a cookie", "@cookie session: string, @body tree: Tree"],
+		[
+			"two parameters with one name",
+			'@query id: string, @header("id") other: string, @body tree: Tree',
+		],
+		["a body that the binding can't name", "@body tree: Garden.tree"],
+	]) {
+		it(`reports recursive-input for a recursive input with ${shape}`, async () => {
+			const codes = await diagnosticCodes(`
+        model Tree { name: string; child?: Tree; }
+        model Garden { tree: Tree; }
+
+        @doc("Plant a tree.") @post @route("/trees")
+        op plantTree(${parameters}): void;
+      `);
+
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/recursive-input",
+			]);
+		});
+	}
+
+	it("takes an optional recursive body when a call without it fits", async () => {
+		const tools = await compileTools(`
+      model Tree { name?: string; child?: Tree; }
+
+      @doc("Plant a tree.") @post @route("/trees")
+      op plantTree(@body tree?: Tree): void;
+    `);
+
+		const schema = tools.get("plant_tree")?.inputSchema;
+		assert.ok(schema !== undefined);
+		const accepts = new Ajv2020().compile(schema);
+		assert.equal(accepts({}), true);
+		assert.equal(accepts({ child: { name: "Oak" } }), true);
+	});
+
+	it("keeps the tool of an optional body that is not recursive", async () => {
+		const codes = await diagnosticCodes(`
+      model Pet { name: string; }
+
+      @doc("Add a pet.") @post @route("/pets")
+      op createPet(@body pet?: Pet): void;
+    `);
+
+		assert.deepEqual(codes, []);
+	});
 
 	it("needs no $defs when only a read-only property is recursive", async () => {
 		const tools = await compileTools(`
