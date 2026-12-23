@@ -24,7 +24,15 @@ const OVERRIDE_KEYS = [
 	StateKeys.toolDescription,
 	StateKeys.toolEffect,
 	StateKeys.toolIdempotent,
+	StateKeys.toolPreset,
 ];
+
+export interface ToolPreset {
+	name: string;
+	/** The value of each input the tool fills in itself, by its name in the tool. */
+	inputs: Record<string, unknown>;
+	description: string;
+}
 
 function isToolEffect(name: string): name is ToolEffect {
 	return TOOL_EFFECTS.some((effect) => effect === name);
@@ -144,6 +152,38 @@ export function getToolInputName(
 	target: ModelProperty,
 ): string | undefined {
 	return program.stateMap(StateKeys.toolInputName).get(target);
+}
+
+export function $toolPreset(
+	context: DecoratorContext,
+	target: Operation,
+	name: string,
+	inputs: Record<string, unknown>,
+	description: string,
+): void {
+	if (!TOOL_NAME_PATTERN.test(name)) {
+		reportDiagnostic(context.program, {
+			code: "invalid-tool-name",
+			target: context.decoratorTarget,
+			format: { name },
+		});
+		return;
+	}
+
+	// TypeSpec runs the decorator closest to the operation first.
+	context.program
+		.stateMap(StateKeys.toolPreset)
+		.set(target, [
+			{ name, inputs, description },
+			...getToolPresets(context.program, target),
+		]);
+}
+
+export function getToolPresets(
+	program: Program,
+	target: Operation,
+): readonly ToolPreset[] {
+	return program.stateMap(StateKeys.toolPreset).get(target) ?? [];
 }
 
 export function $notTool(

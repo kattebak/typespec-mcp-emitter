@@ -72,20 +72,22 @@ extern dec toolEffect(target: Operation, effect: ToolEffect);
 extern dec toolIdempotent(target: Operation, idempotent: valueof boolean);
 extern dec toolOpenWorld(target: Operation | Interface | Namespace, openWorld: valueof boolean);
 extern dec toolInputName(target: ModelProperty, name: valueof string);
+extern dec toolPreset(target: Operation, name: valueof string, inputs: valueof Record<unknown>, description: valueof string);
 extern dec notTool(target: Operation | Interface | Namespace, reason: valueof string);
 
 enum ToolEffect { Read, Change, Destroy }
 ```
 
-| Decorator                      | Effect                                                                                                                                                                                                                                             |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@toolName("name")`            | Replaces the derived name. The name must match `^[A-Za-z0-9_.-]{1,128}$`.                                                                                                                                                                          |
-| `@toolDescription("text")`     | Replaces `@doc` as the tool description. Use it for text written for a model. `@doc` stays the API documentation.                                                                                                                                  |
-| `@toolEffect(ToolEffect.Read)` | Replaces the effect the verb gives. `Read` sets `readOnlyHint: true, destructiveHint: false`. `Change` sets both to `false`. `Destroy` sets `readOnlyHint: false, destructiveHint: true`.                                                          |
-| `@toolIdempotent(true)`        | Replaces the derived `idempotentHint`.                                                                                                                                                                                                             |
-| `@toolOpenWorld(false)`        | Sets `openWorldHint`: whether the tool reaches anything outside the service. On an interface or a namespace it holds for every operation in it, and the closest one wins. Without it the hint is left out, and MCP clients then read it as `true`. |
-| `@toolInputName("name")`       | Gives a path, query or header parameter another name in the tool than in the request, such as `ifMatch` for the header `If-Match`. The name must match `^[A-Za-z0-9_.-]{1,64}$`.                                                                   |
-| `@notTool("reason")`           | Keeps an operation off MCP, or every operation in an interface or namespace, including nested namespaces. The reason is required and lands in the catalogue.                                                                                       |
+| Decorator                                          | Effect                                                                                                                                                                                                                                             |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@toolName("name")`                                | Replaces the derived name. The name must match `^[A-Za-z0-9_.-]{1,128}$`.                                                                                                                                                                          |
+| `@toolDescription("text")`                         | Replaces `@doc` as the tool description. Use it for text written for a model. `@doc` stays the API documentation.                                                                                                                                  |
+| `@toolEffect(ToolEffect.Read)`                     | Replaces the effect the verb gives. `Read` sets `readOnlyHint: true, destructiveHint: false`. `Change` sets both to `false`. `Destroy` sets `readOnlyHint: false, destructiveHint: true`.                                                          |
+| `@toolIdempotent(true)`                            | Replaces the derived `idempotentHint`.                                                                                                                                                                                                             |
+| `@toolOpenWorld(false)`                            | Sets `openWorldHint`: whether the tool reaches anything outside the service. On an interface or a namespace it holds for every operation in it, and the closest one wins. Without it the hint is left out, and MCP clients then read it as `true`. |
+| `@toolInputName("name")`                           | Gives a path, query or header parameter another name in the tool than in the request, such as `ifMatch` for the header `If-Match`. The name must match `^[A-Za-z0-9_.-]{1,64}$`.                                                                   |
+| `@toolPreset("name", #{ field: "value" }, "text")` | Makes a tool that fills in some inputs itself. Repeat it for more tools. They take the place of the operation's own tool, so `@toolName` and `@toolDescription` then do nothing.                                                                   |
+| `@notTool("reason")`                               | Keeps an operation off MCP, or every operation in an interface or namespace, including nested namespaces. The reason is required and lands in the catalogue.                                                                                       |
 
 ```tsp
 @service(#{ title: "Pet Store" })
@@ -105,6 +107,13 @@ interface Maintenance {
 @delete
 @route("/settings/sync")
 op disableSettingSync(): void;
+
+@doc("Change whether a pet can be adopted.")
+@toolPreset("reserve_pet", #{ status: "Reserved" }, "Keep a pet for somebody.")
+@toolPreset("release_pet", #{ status: "Available" }, "Offer a pet for adoption again.")
+@put
+@route("/pets/{petId}/status")
+op setPetStatus(@path petId: string, status: "Available" | "Reserved"): void;
 
 @doc("Mail the owner of a pet.")
 @toolOpenWorld(true)
@@ -133,6 +142,7 @@ These fail when the emitter runs, and then it writes no files. `tsp compile --no
 | `body-not-json`            | The request body is not `application/json`, for example multipart, bytes or text.                                                                                                                                                                                                                                                                        |
 | `body-not-object`          | The body is an array or a scalar, so it cannot merge into one object.                                                                                                                                                                                                                                                                                    |
 | `input-name-clash`         | A path, query or header parameter has the same name as a body property, or `@toolInputName` gives a name another input has.                                                                                                                                                                                                                              |
+| `invalid-tool-preset`      | A `@toolPreset` fixes an input the operation doesn't take, or gives an enum a value it doesn't have.                                                                                                                                                                                                                                                     |
 | `tool-input-name-on-body`  | `@toolInputName` is on a property of the body.                                                                                                                                                                                                                                                                                                           |
 | `recursive-input`          | The input refers to itself, and has a part that could make the tool miss fields: a body that is a union or takes extra fields (`...Record<>`), or a model with `extends` or `@discriminator`. Or its request doesn't match one flat input: an optional body with required fields, an optional path parameter, a cookie, or two parameters with one name. |
 
@@ -179,6 +189,8 @@ The emitter writes `<service namespace>.mcp-tools.json` for each service, for ex
 ```
 
 When `@toolInputName` renames an input, the lists in `binding` hold its name in the tool, and `binding.wireNames` gives the name in the request, for example `{ "ifMatch": "If-Match" }`.
+
+The tool of a `@toolPreset` lacks the fixed inputs in its `inputSchema`. The lists in `binding` still hold them, and `binding.fixedInputs` gives their values, for example `{ "status": "Reserved" }`. A server sends those along with what the caller gave.
 
 With `package-name` set, `index.js` exports `catalogues`, an object that holds each service's catalogue under its namespace. `index.d.ts` declares the entry types and a union of tool names per service, so a lookup by name is type-checked:
 

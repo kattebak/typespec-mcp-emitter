@@ -26,6 +26,13 @@ export const $lib = createTypeSpecLibrary({
 				default: paramMessage`Operation ${"operation"} takes "${"name"}" in its body. @toolInputName renames only a path, query or header parameter.`,
 			},
 		},
+		"invalid-tool-preset": {
+			severity: "error",
+			messages: {
+				default: paramMessage`Preset "${"name"}" of operation ${"operation"} fixes "${"input"}", which the operation doesn't take.`,
+				value: paramMessage`Preset "${"name"}" of operation ${"operation"} fixes "${"input"}" to a value the operation refuses.`,
+			},
+		},
 		"empty-not-tool-reason": {
 			severity: "error",
 			messages: {
@@ -89,6 +96,9 @@ export const $lib = createTypeSpecLibrary({
 				"Open world hint of an operation, or of all in an interface or namespace",
 		},
 		toolInputName: { description: "Tool input name of a parameter" },
+		toolPreset: {
+			description: "Tools of an operation that fix some of its inputs",
+		},
 		notTool: {
 			description:
 				"Reason an operation, interface or namespace is kept off MCP",

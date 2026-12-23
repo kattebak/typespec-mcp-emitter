@@ -173,6 +173,76 @@ describe("deriveCatalogues", () => {
 		assert.ok(!("openWorldHint" in catalogues[1].tools[0].annotations));
 	});
 
+	it("makes a tool of every preset, in their order, in place of the operation's own", async () => {
+		const { catalogues } = await compileCatalogues(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      enum Mood { Calm, Wild }
+      model PetChange { mood: Mood; note?: string; }
+
+      @doc("Change a pet.")
+      @toolPreset("calm_pet", #{ mood: "Calm" }, "Calm a pet.")
+      @toolPreset("release_pet", #{ mood: "Wild", note: "Bye" }, "Let a pet go.")
+      @patch(#{ implicitOptionality: false }) @route("/pets/{petId}")
+      op updatePet(@path petId: string, @body change: PetChange): void;
+    `);
+
+		const binding = {
+			operationId: "updatePet",
+			method: "PATCH",
+			path: "/pets/{petId}",
+			pathParameters: ["petId"],
+			queryParameters: [],
+			headerParameters: [],
+			bodyProperties: ["mood", "note"],
+		};
+		const annotations = annotationsForVerb("patch");
+		assert.deepEqual(catalogues[0].tools, [
+			{
+				name: "calm_pet",
+				description: "Calm a pet.",
+				inputSchema: {
+					type: "object",
+					properties: { petId: { type: "string" }, note: { type: "string" } },
+					required: ["petId"],
+					additionalProperties: false,
+				},
+				annotations,
+				binding: { ...binding, fixedInputs: { mood: "Calm" } },
+			},
+			{
+				name: "release_pet",
+				description: "Let a pet go.",
+				inputSchema: {
+					type: "object",
+					properties: { petId: { type: "string" } },
+					required: ["petId"],
+					additionalProperties: false,
+				},
+				annotations,
+				binding: { ...binding, fixedInputs: { mood: "Wild", note: "Bye" } },
+			},
+		]);
+	});
+
+	it("reports invalid-tool-preset for an input the operation lacks, or a value it refuses", async () => {
+		const codes = await diagnosticCodes(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      @doc("List pets.") @get @route("/pets")
+      @toolPreset("list_cats", #{ species: "Cat" }, "List cats.")
+      @toolPreset("list_calm_pets", #{ mood: "Clam" }, "List calm pets.")
+      op listPets(@query mood?: "Calm" | "Wild"): void;
+    `);
+
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-mcp-emitter/invalid-tool-preset",
+			"@kattebak/typespec-mcp-emitter/invalid-tool-preset",
+		]);
+	});
+
 	it("reports duplicate-tool-name across two interfaces in one service", async () => {
 		const codes = await diagnosticCodes(`
       @service(#{ title: "Pet Store" })
