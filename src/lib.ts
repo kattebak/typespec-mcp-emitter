@@ -59,7 +59,7 @@ export const $lib = createTypeSpecLibrary({
 		"recursive-input": {
 			severity: "error",
 			messages: {
-				default: paramMessage`Operation ${"operation"} takes an input that refers to itself and has ${"part"}. The tool would miss those fields.`,
+				default: paramMessage`Operation ${"operation"} takes an input that refers to itself and has ${"part"}. Its tool could miss fields.`,
 			},
 		},
 	},

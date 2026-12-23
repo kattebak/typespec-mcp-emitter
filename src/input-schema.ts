@@ -23,6 +23,53 @@ const PARAMETER_LOCATIONS = new Set(["path", "query", "header"]);
 const SCHEMA_KEYS = ["items", "additionalProperties", "not"];
 const SCHEMA_LIST_KEYS = ["allOf", "anyOf", "oneOf", "prefixItems"];
 
+/** The keywords a body may have at its root: the tool input takes these over, or loses no field without them. */
+const ROOT_KEYS = new Set([
+	"type",
+	"properties",
+	"required",
+	"title",
+	"description",
+	"deprecated",
+	"examples",
+	"externalDocs",
+]);
+
+/** The keywords a nested schema may have: they hold no schema, or the flattener follows them. */
+const NESTED_KEYS = new Set([
+	...ROOT_KEYS,
+	...SCHEMA_KEYS,
+	...SCHEMA_LIST_KEYS,
+	"const",
+	"contentEncoding",
+	"contentMediaType",
+	"default",
+	"discriminator",
+	"enum",
+	"exclusiveMaximum",
+	"exclusiveMinimum",
+	"format",
+	"maxItems",
+	"maxLength",
+	"maxProperties",
+	"maximum",
+	"minItems",
+	"minLength",
+	"minProperties",
+	"minimum",
+	"multipleOf",
+	"pattern",
+	"readOnly",
+	"uniqueItems",
+]);
+
+const UNCARRIED_PARTS = new Map([
+	["additionalProperties", "a body with extra fields of any name"],
+	["allOf", "a model that extends another"],
+	["discriminator", "a model with @discriminator"],
+	["oneOf", "a body that is a union"],
+]);
+
 function isJsonObject(value: unknown): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -33,6 +80,28 @@ function isString(value: unknown): value is string {
 
 function isReadOnly(value: unknown): boolean {
 	return isJsonObject(value) && value.readOnly === true;
+}
+
+/** `{ not: {} }`, which `...Record<never>` gives for the extra fields. */
+function matchesNothing(value: unknown): boolean {
+	return (
+		isJsonObject(value) &&
+		isJsonObject(value.not) &&
+		Object.keys(value.not).length === 0
+	);
+}
+
+function keyOutside(
+	keys: ReadonlySet<string>,
+	schema: JsonObject,
+): string | undefined {
+	return Object.keys(schema).find(
+		(key) =>
+			schema[key] !== undefined &&
+			!keys.has(key) &&
+			!key.startsWith("x-") &&
+			!matchesNothing(schema[key]),
+	);
 }
 
 function child(value: unknown, key: string): JsonObject {
@@ -84,7 +153,8 @@ export async function getOpenApiDocuments(
 
 export class SchemaFlattener {
 	readonly defs = new Map<string, JsonObject>();
-	dropsBaseModel = false;
+	/** The first keyword that can make the flattened schema miss fields. */
+	uncarried: string | undefined;
 
 	constructor(private readonly document: JsonObject) {}
 
@@ -124,7 +194,7 @@ export class SchemaFlattener {
 		const { allOf, ...rest } = siblings;
 		if (Array.isArray(allOf) && allOf.length === 1 && isJsonObject(allOf[0])) {
 			if (rest.type !== undefined) {
-				this.dropsBaseModel = true;
+				this.uncarried ??= "allOf";
 			}
 			return {
 				...this.unfold(allOf[0]),
@@ -165,6 +235,10 @@ export class SchemaFlattener {
 	}
 
 	private flattenMembers(schema: JsonObject): JsonObject {
+		this.uncarried ??= keyOutside(NESTED_KEYS, schema);
+		if (schema.discriminator !== undefined && schema.oneOf === undefined) {
+			this.uncarried ??= "discriminator";
+		}
 		const result: JsonObject = Object.fromEntries(Object.entries(schema));
 		for (const key of SCHEMA_KEYS) {
 			if (isJsonObject(schema[key])) {
@@ -244,7 +318,6 @@ export function deriveInputSchema(
 		}
 	}
 
-	let dropsExtraFields = false;
 	const body = httpOperation.parameters.body;
 	if (body !== undefined) {
 		const isJson =
@@ -287,7 +360,7 @@ export function deriveInputSchema(
 			return [inputSchema, diagnostics.diagnostics];
 		}
 
-		dropsExtraFields = isJsonObject(bodySchema.additionalProperties);
+		flattener.uncarried ??= keyOutside(ROOT_KEYS, bodySchema);
 		if (isString(bodySchema.description)) {
 			inputSchema.description = bodySchema.description;
 		}
@@ -315,16 +388,15 @@ export function deriveInputSchema(
 	}
 
 	if (flattener.defs.size > 0) {
-		if (flattener.dropsBaseModel || dropsExtraFields) {
+		const { uncarried } = flattener;
+		if (uncarried !== undefined) {
 			diagnostics.add(
 				createDiagnostic({
 					code: "recursive-input",
 					target: operation,
 					format: {
 						operation: getTypeName(operation),
-						part: flattener.dropsBaseModel
-							? "a model that extends another"
-							: "a body with extra fields of any name",
+						part: UNCARRIED_PARTS.get(uncarried) ?? `"${uncarried}"`,
 					},
 				}),
 			);

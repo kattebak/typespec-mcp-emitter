@@ -89,6 +89,24 @@ describe("SchemaFlattener", () => {
 			},
 		});
 		assert.equal(flattener.defs.size, 0);
+		assert.equal(flattener.uncarried, undefined);
+	});
+
+	it("notes a keyword it doesn't know, because it can hold a schema", () => {
+		const flattener = new SchemaFlattener({});
+
+		flattener.flatten({ type: "array", contains: { type: "string" } });
+
+		assert.equal(flattener.uncarried, "contains");
+	});
+
+	it("knows both keywords that Record<never> can give", () => {
+		const flattener = new SchemaFlattener({});
+
+		flattener.flatten({ type: "object", additionalProperties: { not: {} } });
+		flattener.flatten({ type: "object", unevaluatedProperties: { not: {} } });
+
+		assert.equal(flattener.uncarried, undefined);
 	});
 });
 
@@ -285,11 +303,38 @@ describe("input schemas", () => {
 		});
 	});
 
+	it("takes a recursive body that is closed with Record<never>", async () => {
+		const tools = await compileTools(`
+      model Tree { child?: Tree; ...Record<never>; }
+
+      @doc("Plant a tree.") @post @route("/trees")
+      op plantTree(@body tree: Tree): void;
+    `);
+
+		const schema = tools.get("plant_tree")?.inputSchema;
+		assert.ok(schema !== undefined);
+		const accepts = new Ajv2020().compile(schema);
+		assert.equal(accepts({ child: { child: {} } }), true);
+		assert.equal(accepts({ child: { other: {} } }), false);
+		assert.equal(accepts({ other: {} }), false);
+	});
+
 	for (const [shape, models] of [
 		["a record of itself", "model Tree { ...Record<Tree>; }"],
 		[
 			"extra fields beside a recursive one",
 			"model Tree { child?: Tree; ...Record<string>; }",
+		],
+		[
+			"a record in a variant",
+			`model Branch { kind: "branch"; ...Record<Tree | string>; }
+       model Leaf { kind: "leaf"; name: string; }
+       @discriminated(#{ envelope: "none" }) union Tree { branch: Branch, leaf: Leaf }`,
+		],
+		[
+			"a model with @discriminator",
+			`@discriminator("kind") model Tree { child?: Tree; }
+       model Oak extends Tree { kind: "oak"; acorns: int32; }`,
 		],
 		[
 			"a model that extends another",
