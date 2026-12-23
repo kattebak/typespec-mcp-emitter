@@ -10,6 +10,7 @@ const ENTRY_TYPES = `export interface ToolAnnotations {
 	readonly readOnlyHint: boolean;
 	readonly destructiveHint: boolean;
 	readonly idempotentHint: boolean;
+	readonly openWorldHint?: boolean;
 }
 
 export interface ToolBinding {
@@ -20,6 +21,7 @@ export interface ToolBinding {
 	readonly queryParameters: readonly string[];
 	readonly headerParameters: readonly string[];
 	readonly bodyProperties: readonly string[];
+	readonly wireNames?: Readonly<Record<string, string>>;
 }
 
 export interface InputSchema {

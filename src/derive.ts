@@ -23,12 +23,14 @@ import {
 	getToolEffect,
 	getToolIdempotent,
 	getToolName,
+	getToolOpenWorld,
 	type ToolEffect,
 } from "./decorators.js";
 import {
 	deriveInputSchema,
 	getOpenApiDocuments,
 	type InputSchema,
+	inputNameOf,
 	type JsonObject,
 } from "./input-schema.js";
 import { createDiagnostic } from "./lib.js";
@@ -37,6 +39,8 @@ export interface ToolAnnotations {
 	readOnlyHint: boolean;
 	destructiveHint: boolean;
 	idempotentHint: boolean;
+	/** Only when the contract says so. A client reads a missing hint as true. */
+	openWorldHint?: boolean;
 }
 
 export interface ToolBinding {
@@ -47,6 +51,8 @@ export interface ToolBinding {
 	queryParameters: string[];
 	headerParameters: string[];
 	bodyProperties: string[];
+	/** The name in the request, for each input that has another name in the tool. */
+	wireNames?: Record<string, string>;
 }
 
 export interface Tool {
@@ -114,10 +120,12 @@ function deriveAnnotations(
 	const annotations = annotationsForVerb(httpOperation.verb);
 	const effect = getToolEffect(program, httpOperation.operation);
 	const idempotent = getToolIdempotent(program, httpOperation.operation);
+	const openWorld = getToolOpenWorld(program, httpOperation.operation);
 	return {
 		...annotations,
 		...(effect === undefined ? {} : EFFECT_HINTS[effect]),
 		...(idempotent === undefined ? {} : { idempotentHint: idempotent }),
+		...(openWorld === undefined ? {} : { openWorldHint: openWorld }),
 	};
 }
 
@@ -136,26 +144,40 @@ function bodyProperties(
 }
 
 function parameterNames(
+	program: Program,
 	httpOperation: HttpOperation,
 	location: "path" | "query" | "header",
 ): string[] {
 	return httpOperation.parameters.parameters
 		.filter((parameter) => parameter.type === location)
-		.map((parameter) => parameter.name);
+		.map((parameter) => inputNameOf(program, parameter));
+}
+
+function wireNames(
+	program: Program,
+	httpOperation: HttpOperation,
+): Record<string, string> {
+	return Object.fromEntries(
+		httpOperation.parameters.parameters
+			.map((parameter) => [inputNameOf(program, parameter), parameter.name])
+			.filter(([input, wire]) => input !== wire),
+	);
 }
 
 function deriveBinding(
 	program: Program,
 	httpOperation: HttpOperation,
 ): ToolBinding {
+	const renamed = wireNames(program, httpOperation);
 	return {
 		operationId: resolveOperationId(program, httpOperation.operation),
 		method: METHODS[httpOperation.verb],
 		path: httpOperation.path,
-		pathParameters: parameterNames(httpOperation, "path"),
-		queryParameters: parameterNames(httpOperation, "query"),
-		headerParameters: parameterNames(httpOperation, "header"),
+		pathParameters: parameterNames(program, httpOperation, "path"),
+		queryParameters: parameterNames(program, httpOperation, "query"),
+		headerParameters: parameterNames(program, httpOperation, "header"),
 		bodyProperties: bodyProperties(program, httpOperation),
+		...(Object.keys(renamed).length === 0 ? {} : { wireNames: renamed }),
 	};
 }
 
@@ -215,7 +237,9 @@ function deriveCatalogue(
 		tools.push({
 			name,
 			description,
-			inputSchema: diagnostics.pipe(deriveInputSchema(document, httpOperation)),
+			inputSchema: diagnostics.pipe(
+				deriveInputSchema(program, document, httpOperation),
+			),
 			annotations: deriveAnnotations(program, httpOperation),
 			binding: deriveBinding(program, httpOperation),
 		});
