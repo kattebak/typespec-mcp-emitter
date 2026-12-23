@@ -28,6 +28,7 @@ export interface InputSchema {
 	readonly properties: Readonly<Record<string, unknown>>;
 	readonly required: readonly string[];
 	readonly additionalProperties: false;
+	readonly $defs?: Readonly<Record<string, unknown>>;
 }
 
 export interface Tool<Name extends string = string> {

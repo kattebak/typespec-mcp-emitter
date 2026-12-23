@@ -4,6 +4,7 @@ import { createTestHost, createTestWrapper } from "@typespec/compiler/testing";
 import { HttpTestLibrary } from "@typespec/http/testing";
 import { OpenAPITestLibrary } from "@typespec/openapi/testing";
 import { OpenAPI3TestLibrary } from "@typespec/openapi3/testing";
+import Ajv2020 from "ajv/dist/2020.js";
 import { deriveCatalogues, type Tool } from "./derive.js";
 import { SchemaFlattener } from "./input-schema.js";
 import { McpEmitterTestLibrary } from "./testing/index.js";
@@ -40,7 +41,9 @@ async function compileTools(code: string): Promise<Map<string, Tool>> {
 
 async function diagnosticCodes(code: string): Promise<string[]> {
 	const runner = await createRunner();
-	const diagnostics = await runner.diagnose(service(code));
+	const diagnostics = await runner.diagnose(service(code), {
+		emit: ["@kattebak/typespec-mcp-emitter"],
+	});
 	return diagnostics.map((diagnostic) => diagnostic.code);
 }
 
@@ -85,7 +88,7 @@ describe("SchemaFlattener", () => {
 				},
 			},
 		});
-		assert.equal(flattener.recursive, false);
+		assert.equal(flattener.defs.size, 0);
 	});
 });
 
@@ -209,14 +212,78 @@ describe("input schemas", () => {
 		]);
 	});
 
-	it("reports recursive-input for a body that refers to itself", async () => {
-		const codes = await diagnosticCodes(`
+	it("describes rules inside rules with $defs and checks them at every depth", async () => {
+		const tools = await compileTools(`
+      model AllOf { test: "allof"; tests: Test[]; }
+      model Not { test: "not"; operand: Test; }
+      model HasWords { test: "hasWords"; words: string[]; }
+      union Test { AllOf, Not, HasWords }
+      model Filter {
+        name: string;
+        @doc("The rule as a tree.") rule?: Test;
+      }
+
+      @doc("Create a filter.") @post @route("/filters")
+      op createFilter(@body filter: Filter): void;
+    `);
+
+		const schema = tools.get("create_filter")?.inputSchema;
+		assert.ok(schema !== undefined);
+		assert.deepEqual(schema.properties.rule, {
+			$ref: "#/$defs/Test",
+			description: "The rule as a tree.",
+		});
+		assert.deepEqual(Object.keys(schema.$defs ?? {}), ["Test", "AllOf", "Not"]);
+
+		const accepts = new Ajv2020().compile(schema);
+		const nest = (leaf: unknown) => ({
+			name: "Work",
+			rule: { test: "allof", tests: [{ test: "not", operand: leaf }] },
+		});
+		assert.equal(accepts(nest({ test: "hasWords", words: ["invoice"] })), true);
+		assert.equal(accepts(nest({ test: "hasWords", words: [1] })), false);
+	});
+
+	it("keeps the root an object when the body itself is recursive", async () => {
+		const tools = await compileTools(`
       model Category { name: string; children: Category[]; }
 
       @doc("Add a category.") @post @route("/categories")
       op createCategory(@body category: Category): void;
     `);
 
-		assert.deepEqual(codes, ["@kattebak/typespec-mcp-emitter/recursive-input"]);
+		const children = { type: "array", items: { $ref: "#/$defs/Category" } };
+		assert.deepEqual(tools.get("create_category")?.inputSchema, {
+			type: "object",
+			properties: { name: { type: "string" }, children },
+			required: ["name", "children"],
+			additionalProperties: false,
+			$defs: {
+				Category: {
+					type: "object",
+					properties: { name: { type: "string" }, children },
+					required: ["name", "children"],
+				},
+			},
+		});
+	});
+
+	it("needs no $defs when only a read-only property is recursive", async () => {
+		const tools = await compileTools(`
+      model Category {
+        name: string;
+        @visibility(Lifecycle.Read) children: Category[];
+      }
+
+      @doc("Add a category.") @post @route("/categories")
+      op createCategory(@body category: Category): void;
+    `);
+
+		assert.deepEqual(tools.get("create_category")?.inputSchema, {
+			type: "object",
+			properties: { name: { type: "string" } },
+			required: ["name"],
+			additionalProperties: false,
+		});
 	});
 });

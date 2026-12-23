@@ -16,6 +16,7 @@ export type InputSchema = JsonObject & {
 	properties: Record<string, JsonObject>;
 	required: string[];
 	additionalProperties: false;
+	$defs?: Record<string, JsonObject>;
 };
 
 const PARAMETER_LOCATIONS = new Set(["path", "query", "header"]);
@@ -40,6 +41,18 @@ function child(value: unknown, key: string): JsonObject {
 	return next;
 }
 
+function refsIn(value: unknown): string[] {
+	if (Array.isArray(value)) {
+		return value.flatMap(refsIn);
+	}
+	if (!isJsonObject(value) || isReadOnly(value)) {
+		return [];
+	}
+	return Object.entries(value).flatMap(([key, member]) =>
+		key === "$ref" && isString(member) ? [member] : refsIn(member),
+	);
+}
+
 export async function getOpenApiDocuments(
 	program: Program,
 ): Promise<Map<Namespace, JsonObject>> {
@@ -59,7 +72,7 @@ export async function getOpenApiDocuments(
 }
 
 export class SchemaFlattener {
-	recursive = false;
+	readonly defs = new Map<string, JsonObject>();
 
 	constructor(private readonly document: JsonObject) {}
 
@@ -74,62 +87,87 @@ export class SchemaFlattener {
 			);
 	}
 
-	flatten(schema: JsonObject, refs: readonly string[] = []): JsonObject {
-		const { $ref, ...siblings } = Object.fromEntries(Object.entries(schema));
-		if (isString($ref)) {
-			if (refs.includes($ref)) {
-				this.recursive = true;
-				return {};
-			}
+	/** Inlines every $ref, except one that leads back to itself: that one moves to `defs`. */
+	flatten(schema: JsonObject): JsonObject {
+		const { $ref, ...siblings } = schema;
+		if (isString($ref) && this.isRecursive($ref)) {
 			return {
-				...this.flatten(this.resolve($ref), [...refs, $ref]),
-				...this.flattenMembers(siblings, refs),
+				$ref: `#/$defs/${this.define($ref)}`,
+				...this.flattenMembers(siblings),
+			};
+		}
+		return this.unfold(schema);
+	}
+
+	/** Like `flatten`, but always inlines the schema itself, because a tool input is an object at its root. */
+	unfold(schema: JsonObject): JsonObject {
+		const { $ref, ...siblings } = schema;
+		if (isString($ref)) {
+			return {
+				...this.unfold(this.resolve($ref)),
+				...this.flattenMembers(siblings),
 			};
 		}
 
 		const { allOf, ...rest } = siblings;
 		if (Array.isArray(allOf) && allOf.length === 1 && isJsonObject(allOf[0])) {
 			return {
-				...this.flatten(allOf[0], refs),
-				...this.flattenMembers(rest, refs),
+				...this.unfold(allOf[0]),
+				...this.flattenMembers(rest),
 			};
 		}
 
-		return this.flattenMembers(siblings, refs);
+		return this.flattenMembers(siblings);
 	}
 
-	private flattenValue(value: unknown, refs: readonly string[]): unknown {
+	private isRecursive(ref: string): boolean {
+		const reached = new Set(refsIn(this.resolve(ref)));
+		for (const next of reached) {
+			for (const found of refsIn(this.resolve(next))) {
+				reached.add(found);
+			}
+		}
+		return reached.has(ref);
+	}
+
+	private define(ref: string): string {
+		const name = ref.slice(ref.lastIndexOf("/") + 1);
+		if (!this.defs.has(name)) {
+			this.defs.set(name, {});
+			this.defs.set(name, this.unfold(this.resolve(ref)));
+		}
+		return name;
+	}
+
+	private flattenValue(value: unknown): unknown {
 		if (Array.isArray(value)) {
-			return value.map((item) => this.flattenValue(item, refs));
+			return value.map((item) => this.flattenValue(item));
 		}
 		if (isJsonObject(value)) {
-			return this.flatten(value, refs);
+			return this.flatten(value);
 		}
 		return value;
 	}
 
-	private flattenMembers(
-		schema: JsonObject,
-		refs: readonly string[],
-	): JsonObject {
-		const result: JsonObject = { ...schema };
+	private flattenMembers(schema: JsonObject): JsonObject {
+		const result: JsonObject = Object.fromEntries(Object.entries(schema));
 		for (const key of ["items", "additionalProperties", "not"]) {
 			if (isJsonObject(schema[key])) {
-				result[key] = this.flatten(schema[key], refs);
+				result[key] = this.flatten(schema[key]);
 			}
 		}
 		for (const key of ["allOf", "anyOf", "oneOf", "prefixItems"]) {
 			if (Array.isArray(schema[key])) {
-				result[key] = this.flattenValue(schema[key], refs);
+				result[key] = this.flattenValue(schema[key]);
 			}
 		}
 		if (isJsonObject(schema.properties)) {
 			const writable = Object.entries(schema.properties)
+				.filter(([, property]) => !isReadOnly(property))
 				.map(([name, property]): [string, unknown] => [
 					name,
-					this.flattenValue(property, refs),
-				])
-				.filter(([, property]) => !isReadOnly(property));
+					this.flattenValue(property),
+				]);
 			result.properties = Object.fromEntries(writable);
 			if (Array.isArray(schema.required)) {
 				const names = new Set(writable.map(([name]) => name));
@@ -219,7 +257,7 @@ export function deriveInputSchema(
 				: requestBody,
 			"content",
 		);
-		const bodySchema = flattener.flatten(
+		const bodySchema = flattener.unfold(
 			child(child(content, "application/json"), "schema"),
 		);
 		if (!isObjectSchema(bodySchema)) {
@@ -259,14 +297,8 @@ export function deriveInputSchema(
 		}
 	}
 
-	if (flattener.recursive) {
-		diagnostics.add(
-			createDiagnostic({
-				code: "recursive-input",
-				target: operation,
-				format: { operation: getTypeName(operation) },
-			}),
-		);
+	if (flattener.defs.size > 0) {
+		inputSchema.$defs = Object.fromEntries(flattener.defs);
 	}
 
 	return [inputSchema, diagnostics.diagnostics];

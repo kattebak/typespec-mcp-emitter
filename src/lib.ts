@@ -56,12 +56,6 @@ export const $lib = createTypeSpecLibrary({
 				default: paramMessage`Operation ${"operation"} has a parameter and a body property both named "${"name"}".`,
 			},
 		},
-		"recursive-input": {
-			severity: "error",
-			messages: {
-				default: paramMessage`Operation ${"operation"} takes an input that refers to itself, which one flat tool input cannot carry.`,
-			},
-		},
 	},
 	state: {
 		toolName: { description: "Tool name override for an operation" },

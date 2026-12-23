@@ -1,6 +1,5 @@
 import type { Program } from "@typespec/compiler";
 import { validateNotToolOverrides } from "./decorators.js";
-import { deriveCatalogues } from "./derive.js";
 
 export {
 	$notTool,
@@ -31,8 +30,6 @@ export { $onEmit } from "./emitter.js";
 export type { InputSchema } from "./input-schema.js";
 export { $lib, type McpEmitterOptions } from "./lib.js";
 
-export async function $onValidate(program: Program): Promise<void> {
+export function $onValidate(program: Program): void {
 	validateNotToolOverrides(program);
-	const [, diagnostics] = await deriveCatalogues(program);
-	program.reportDiagnostics(diagnostics);
 }

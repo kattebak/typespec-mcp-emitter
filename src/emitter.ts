@@ -6,7 +6,12 @@ import type { McpEmitterOptions } from "./lib.js";
 export async function $onEmit(
 	context: EmitContext<McpEmitterOptions>,
 ): Promise<void> {
-	const [derived] = await deriveCatalogues(context.program);
+	const [derived, diagnostics] = await deriveCatalogues(context.program);
+	if (diagnostics.length > 0) {
+		context.program.reportDiagnostics(diagnostics);
+		return;
+	}
+
 	const catalogues = derived.filter(({ tools }) => tools.length > 0);
 
 	for (const { namespace, service, tools, excluded } of catalogues) {
