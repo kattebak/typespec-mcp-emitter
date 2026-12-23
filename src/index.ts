@@ -9,6 +9,7 @@ export {
 	$toolInputName,
 	$toolName,
 	$toolOpenWorld,
+	$toolPreset,
 	getNotToolReason,
 	getToolDescription,
 	getToolEffect,
@@ -16,9 +17,11 @@ export {
 	getToolInputName,
 	getToolName,
 	getToolOpenWorld,
+	getToolPresets,
 	namespace,
 	TOOL_EFFECTS,
 	type ToolEffect,
+	type ToolPreset,
 } from "./decorators.js";
 export {
 	annotationsForVerb,

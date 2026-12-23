@@ -1,12 +1,15 @@
-import type {
-	DecoratorContext,
-	EnumMember,
-	Interface,
-	ModelProperty,
-	Namespace,
-	Operation,
-	Program,
-	Type,
+import {
+	type DecoratorContext,
+	type EnumMember,
+	type Interface,
+	isValue,
+	type ModelProperty,
+	type Namespace,
+	type Operation,
+	type Program,
+	serializeValueAsJson,
+	type Type,
+	type Value,
 } from "@typespec/compiler";
 import { reportDiagnostic, StateKeys } from "./lib.js";
 
@@ -24,10 +27,44 @@ const OVERRIDE_KEYS = [
 	StateKeys.toolDescription,
 	StateKeys.toolEffect,
 	StateKeys.toolIdempotent,
+	StateKeys.toolPreset,
 ];
+
+export interface ToolPreset {
+	name: string;
+	/** The JSON value of each input the tool fills in itself, by its name in the tool. */
+	inputs: Record<string, unknown>;
+	description: string;
+	/** Only when the tool has another effect than its operation. */
+	effect?: ToolEffect;
+}
 
 function isToolEffect(name: string): name is ToolEffect {
 	return TOOL_EFFECTS.some((effect) => effect === name);
+}
+
+function toToolEffect({ name }: EnumMember): ToolEffect {
+	if (!isToolEffect(name)) {
+		throw new Error(`Unknown ToolEffect member ${name}`);
+	}
+	return name;
+}
+
+/** TypeSpec hands a decorator plain JSON, except for a value such as an enum member or a date. */
+function toJson(program: Program, value: unknown): unknown {
+	if (typeof value !== "object" || value === null) {
+		return value;
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => toJson(program, item));
+	}
+	const typed = value as Value;
+	if (isValue(typed)) {
+		return serializeValueAsJson(program, typed, typed.type);
+	}
+	return Object.fromEntries(
+		Object.entries(value).map(([key, item]) => [key, toJson(program, item)]),
+	);
 }
 
 function isOperation(type: Type): type is Operation {
@@ -78,11 +115,9 @@ export function $toolEffect(
 	target: Operation,
 	effect: EnumMember,
 ): void {
-	if (!isToolEffect(effect.name)) {
-		throw new Error(`Unknown ToolEffect member ${effect.name}`);
-	}
-
-	context.program.stateMap(StateKeys.toolEffect).set(target, effect.name);
+	context.program
+		.stateMap(StateKeys.toolEffect)
+		.set(target, toToolEffect(effect));
 }
 
 export function getToolEffect(
@@ -144,6 +179,47 @@ export function getToolInputName(
 	target: ModelProperty,
 ): string | undefined {
 	return program.stateMap(StateKeys.toolInputName).get(target);
+}
+
+export function $toolPreset(
+	context: DecoratorContext,
+	target: Operation,
+	name: string,
+	inputs: Record<string, unknown>,
+	description: string,
+	effect?: EnumMember,
+): void {
+	if (!TOOL_NAME_PATTERN.test(name)) {
+		reportDiagnostic(context.program, {
+			code: "invalid-tool-name",
+			target: context.decoratorTarget,
+			format: { name },
+		});
+		return;
+	}
+
+	const preset: ToolPreset = {
+		name,
+		inputs: Object.fromEntries(
+			Object.entries(inputs).map(([input, value]) => [
+				input,
+				toJson(context.program, value),
+			]),
+		),
+		description,
+		...(effect === undefined ? {} : { effect: toToolEffect(effect) }),
+	};
+	// TypeSpec runs the decorator closest to the operation first.
+	context.program
+		.stateMap(StateKeys.toolPreset)
+		.set(target, [preset, ...getToolPresets(context.program, target)]);
+}
+
+export function getToolPresets(
+	program: Program,
+	target: Operation,
+): readonly ToolPreset[] {
+	return program.stateMap(StateKeys.toolPreset).get(target) ?? [];
 }
 
 export function $notTool(

@@ -17,6 +17,8 @@ import {
 	type HttpVerb,
 } from "@typespec/http";
 import { resolveOperationId } from "@typespec/openapi";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import {
 	getNotToolReason,
 	getToolDescription,
@@ -24,7 +26,9 @@ import {
 	getToolIdempotent,
 	getToolName,
 	getToolOpenWorld,
+	getToolPresets,
 	type ToolEffect,
+	type ToolPreset,
 } from "./decorators.js";
 import {
 	deriveInputSchema,
@@ -53,6 +57,8 @@ export interface ToolBinding {
 	bodyProperties: string[];
 	/** The name in the request, for each input that has another name in the tool. */
 	wireNames?: Record<string, string>;
+	/** The value the request takes for each input that a preset fixes, by its name in the tool. */
+	fixedInputs?: Record<string, unknown>;
 }
 
 export interface Tool {
@@ -101,6 +107,10 @@ const EFFECT_HINTS: Record<
 	Change: { readOnlyHint: false, destructiveHint: false },
 	Destroy: { readOnlyHint: false, destructiveHint: true },
 };
+
+// OpenAPI has formats of its own, such as `decimal`. Those say nothing here.
+const ajv = new Ajv2020({ strict: false, logger: false });
+addFormats(ajv);
 
 export function toSnakeCase(name: string): string {
 	return name
@@ -181,6 +191,95 @@ function deriveBinding(
 	};
 }
 
+function applyPreset(
+	{ inputSchema, annotations, binding }: Omit<Tool, "name" | "description">,
+	{ name, inputs, description, effect }: ToolPreset,
+	operation: Operation,
+): [Tool, readonly Diagnostic[]] {
+	const diagnostics = createDiagnosticCollector();
+	const fixed = new Set(Object.keys(inputs));
+	for (const [input, value] of Object.entries(inputs)) {
+		const property = inputSchema.properties[input];
+		if (
+			property !== undefined &&
+			ajv.validate({ ...property, $defs: inputSchema.$defs ?? {} }, value)
+		) {
+			continue;
+		}
+		diagnostics.add(
+			createDiagnostic({
+				code: "invalid-tool-preset",
+				...(property === undefined ? {} : { messageId: "value" }),
+				target: operation,
+				format: { name, operation: getTypeName(operation), input },
+			}),
+		);
+	}
+
+	return [
+		{
+			name,
+			description,
+			inputSchema: {
+				...inputSchema,
+				properties: Object.fromEntries(
+					Object.entries(inputSchema.properties).filter(
+						([input]) => !fixed.has(input),
+					),
+				),
+				required: inputSchema.required.filter((input) => !fixed.has(input)),
+			},
+			annotations: {
+				...annotations,
+				...(effect === undefined ? {} : EFFECT_HINTS[effect]),
+			},
+			binding: { ...binding, fixedInputs: inputs },
+		},
+		diagnostics.diagnostics,
+	];
+}
+
+/** The one tool of an operation, or one for each of its presets. */
+function deriveTools(
+	program: Program,
+	document: JsonObject,
+	httpOperation: HttpOperation,
+): [Tool[], readonly Diagnostic[]] {
+	const diagnostics = createDiagnosticCollector();
+	const operation = httpOperation.operation;
+	const request = {
+		inputSchema: diagnostics.pipe(
+			deriveInputSchema(program, document, httpOperation),
+		),
+		annotations: deriveAnnotations(program, httpOperation),
+		binding: deriveBinding(program, httpOperation),
+	};
+
+	const presets = getToolPresets(program, operation);
+	if (presets.length > 0) {
+		const tools = presets.map((preset) =>
+			diagnostics.pipe(applyPreset(request, preset, operation)),
+		);
+		return [tools, diagnostics.diagnostics];
+	}
+
+	const description =
+		getToolDescription(program, operation) ?? getDoc(program, operation);
+	if (description === undefined) {
+		diagnostics.add(
+			createDiagnostic({
+				code: "missing-tool-description",
+				target: operation,
+				format: { operation: getTypeName(operation) },
+			}),
+		);
+		return [[], diagnostics.diagnostics];
+	}
+
+	const name = getToolName(program, operation) ?? toSnakeCase(operation.name);
+	return [[{ name, description, ...request }], diagnostics.diagnostics];
+}
+
 function deriveCatalogue(
 	program: Program,
 	httpService: HttpService,
@@ -203,46 +302,27 @@ function deriveCatalogue(
 			continue;
 		}
 
-		const description =
-			getToolDescription(program, operation) ?? getDoc(program, operation);
-		if (description === undefined) {
-			diagnostics.add(
-				createDiagnostic({
-					code: "missing-tool-description",
-					target: operation,
-					format: { operation: getTypeName(operation) },
-				}),
-			);
-			continue;
+		for (const tool of diagnostics.pipe(
+			deriveTools(program, document, httpOperation),
+		)) {
+			const clash = operationsByName.get(tool.name);
+			if (clash !== undefined) {
+				diagnostics.add(
+					createDiagnostic({
+						code: "duplicate-tool-name",
+						target: operation,
+						format: {
+							name: tool.name,
+							first: getTypeName(clash),
+							second: getTypeName(operation),
+						},
+					}),
+				);
+				continue;
+			}
+			operationsByName.set(tool.name, operation);
+			tools.push(tool);
 		}
-
-		const name = getToolName(program, operation) ?? toSnakeCase(operation.name);
-		const clash = operationsByName.get(name);
-		if (clash !== undefined) {
-			diagnostics.add(
-				createDiagnostic({
-					code: "duplicate-tool-name",
-					target: operation,
-					format: {
-						name,
-						first: getTypeName(clash),
-						second: getTypeName(operation),
-					},
-				}),
-			);
-			continue;
-		}
-		operationsByName.set(name, operation);
-
-		tools.push({
-			name,
-			description,
-			inputSchema: diagnostics.pipe(
-				deriveInputSchema(program, document, httpOperation),
-			),
-			annotations: deriveAnnotations(program, httpOperation),
-			binding: deriveBinding(program, httpOperation),
-		});
 	}
 
 	return [

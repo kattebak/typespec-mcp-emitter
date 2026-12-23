@@ -22,6 +22,7 @@ export interface ToolBinding {
 	readonly headerParameters: readonly string[];
 	readonly bodyProperties: readonly string[];
 	readonly wireNames?: Readonly<Record<string, string>>;
+	readonly fixedInputs?: Readonly<Record<string, unknown>>;
 }
 
 export interface InputSchema {
