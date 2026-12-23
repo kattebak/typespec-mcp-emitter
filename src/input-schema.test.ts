@@ -4,6 +4,7 @@ import { createTestHost, createTestWrapper } from "@typespec/compiler/testing";
 import { HttpTestLibrary } from "@typespec/http/testing";
 import { OpenAPITestLibrary } from "@typespec/openapi/testing";
 import { OpenAPI3TestLibrary } from "@typespec/openapi3/testing";
+import Ajv2020 from "ajv/dist/2020.js";
 import { deriveCatalogues, type Tool } from "./derive.js";
 import { SchemaFlattener } from "./input-schema.js";
 import { McpEmitterTestLibrary } from "./testing/index.js";
@@ -40,7 +41,9 @@ async function compileTools(code: string): Promise<Map<string, Tool>> {
 
 async function diagnosticCodes(code: string): Promise<string[]> {
 	const runner = await createRunner();
-	const diagnostics = await runner.diagnose(service(code));
+	const diagnostics = await runner.diagnose(service(code), {
+		emit: ["@kattebak/typespec-mcp-emitter"],
+	});
 	return diagnostics.map((diagnostic) => diagnostic.code);
 }
 
@@ -85,7 +88,24 @@ describe("SchemaFlattener", () => {
 				},
 			},
 		});
-		assert.equal(flattener.recursive, false);
+		assert.equal(flattener.defs.size, 0);
+		assert.equal(flattener.uncarried, undefined);
+	});
+
+	it("notes a keyword it doesn't know, because it can hold a schema", () => {
+		const flattener = new SchemaFlattener({});
+
+		flattener.flatten({ type: "array", contains: { type: "string" } });
+
+		assert.equal(flattener.uncarried, "contains");
+	});
+
+	it("knows the keyword that Record<never> gives from TypeSpec 1.19 on", () => {
+		const flattener = new SchemaFlattener({});
+
+		flattener.flatten({ type: "object", unevaluatedProperties: { not: {} } });
+
+		assert.equal(flattener.uncarried, undefined);
 	});
 });
 
@@ -209,14 +229,202 @@ describe("input schemas", () => {
 		]);
 	});
 
-	it("reports recursive-input for a body that refers to itself", async () => {
-		const codes = await diagnosticCodes(`
+	it("describes rules inside rules with $defs and checks them at every depth", async () => {
+		const tools = await compileTools(`
+      model AllOf { test: "allof"; tests: Test[]; }
+      model Not { test: "not"; operand: Test; }
+      model HasWords { test: "hasWords"; words: string[]; }
+      union Test { AllOf, Not, HasWords }
+      model Filter {
+        name: string;
+        @doc("The rule as a tree.") rule?: Test;
+      }
+
+      @doc("Create a filter.") @post @route("/filters")
+      op createFilter(@body filter: Filter): void;
+    `);
+
+		const schema = tools.get("create_filter")?.inputSchema;
+		assert.ok(schema !== undefined);
+		assert.equal(schema.properties.rule.description, "The rule as a tree.");
+
+		const accepts = new Ajv2020().compile(schema);
+		const nest = (leaf: unknown) => ({
+			name: "Work",
+			rule: { test: "allof", tests: [{ test: "not", operand: leaf }] },
+		});
+		assert.equal(accepts(nest({ test: "hasWords", words: ["invoice"] })), true);
+		assert.equal(accepts(nest({ test: "hasWords", words: [1] })), false);
+	});
+
+	it("keeps the root an object when the body itself is recursive", async () => {
+		const tools = await compileTools(`
       model Category { name: string; children: Category[]; }
 
       @doc("Add a category.") @post @route("/categories")
       op createCategory(@body category: Category): void;
     `);
 
-		assert.deepEqual(codes, ["@kattebak/typespec-mcp-emitter/recursive-input"]);
+		const schema = tools.get("create_category")?.inputSchema;
+		assert.ok(schema !== undefined);
+		assert.equal(schema.type, "object");
+
+		const accepts = new Ajv2020().compile(schema);
+		const nest = (name: unknown) => ({
+			name: "Books",
+			children: [{ name, children: [] }],
+		});
+		assert.equal(accepts(nest("Poetry")), true);
+		assert.equal(accepts(nest(1)), false);
+	});
+
+	it("leaves a default value with a field named $ref alone", async () => {
+		const tools = await compileTools(`
+      model Link { \`$ref\`: string; }
+      model Item { link: Link = #{ \`$ref\`: "manual" }; }
+      model Order { item: Item; }
+
+      @doc("Place an order.") @post @route("/orders")
+      op placeOrder(@body order: Order): void;
+    `);
+
+		assert.deepEqual(tools.get("place_order")?.inputSchema.properties.item, {
+			type: "object",
+			properties: {
+				link: {
+					type: "object",
+					properties: { $ref: { type: "string" } },
+					required: ["$ref"],
+					default: { $ref: "manual" },
+				},
+			},
+			required: ["link"],
+		});
+	});
+
+	it("takes a recursive body that is closed with Record<never>", async () => {
+		const tools = await compileTools(`
+      model Tree { child?: Tree; ...Record<never>; }
+
+      @doc("Plant a tree.") @post @route("/trees")
+      op plantTree(@body tree: Tree): void;
+    `);
+
+		const schema = tools.get("plant_tree")?.inputSchema;
+		assert.ok(schema !== undefined);
+		const accepts = new Ajv2020().compile(schema);
+		assert.equal(accepts({ child: { child: {} } }), true);
+		assert.equal(accepts({ child: { other: {} } }), false);
+		assert.equal(accepts({ other: {} }), false);
+	});
+
+	for (const [shape, models] of [
+		["a record of itself", "model Tree { ...Record<Tree>; }"],
+		[
+			"extra fields beside a recursive one",
+			"model Tree { child?: Tree; ...Record<string>; }",
+		],
+		[
+			"a record in a variant",
+			`model Branch { kind: "branch"; ...Record<Tree | string>; }
+       model Leaf { kind: "leaf"; name: string; }
+       @discriminated(#{ envelope: "none" }) union Tree { branch: Branch, leaf: Leaf }`,
+		],
+		[
+			"a model with @discriminator",
+			`@discriminator("kind") model Tree { child?: Tree; }
+       model Oak extends Tree { kind: "oak"; acorns: int32; }`,
+		],
+		[
+			"a model that extends another",
+			"model Base { id: string; } model Tree extends Base { child?: Tree; }",
+		],
+		[
+			"a base model, recursive only in a read-only property",
+			"model Base { id: string; } model Tree extends Base { @visibility(Lifecycle.Read) children: Tree[]; }",
+		],
+	]) {
+		it(`reports recursive-input for a body with ${shape}`, async () => {
+			const codes = await diagnosticCodes(`
+        ${models}
+
+        @doc("Plant a tree.") @post @route("/trees")
+        op plantTree(@body tree: Tree): void;
+      `);
+
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/recursive-input",
+			]);
+		});
+	}
+
+	for (const [shape, parameters] of [
+		["an optional body with required fields", "@body tree?: Tree"],
+		["an optional path parameter", "@path id?: string, @body tree: Tree"],
+		["a cookie", "@cookie session: string, @body tree: Tree"],
+		[
+			"two parameters with one name",
+			'@query id: string, @header("id") other: string, @body tree: Tree',
+		],
+		["a body that the binding can't name", "@body tree: Garden.tree"],
+	]) {
+		it(`reports recursive-input for a recursive input with ${shape}`, async () => {
+			const codes = await diagnosticCodes(`
+        model Tree { name: string; child?: Tree; }
+        model Garden { tree: Tree; }
+
+        @doc("Plant a tree.") @post @route("/trees")
+        op plantTree(${parameters}): void;
+      `);
+
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/recursive-input",
+			]);
+		});
+	}
+
+	it("takes an optional recursive body when a call without it fits", async () => {
+		const tools = await compileTools(`
+      model Tree { name?: string; child?: Tree; }
+
+      @doc("Plant a tree.") @post @route("/trees")
+      op plantTree(@body tree?: Tree): void;
+    `);
+
+		const schema = tools.get("plant_tree")?.inputSchema;
+		assert.ok(schema !== undefined);
+		const accepts = new Ajv2020().compile(schema);
+		assert.equal(accepts({}), true);
+		assert.equal(accepts({ child: { name: "Oak" } }), true);
+	});
+
+	it("keeps the tool of an optional body that is not recursive", async () => {
+		const codes = await diagnosticCodes(`
+      model Pet { name: string; }
+
+      @doc("Add a pet.") @post @route("/pets")
+      op createPet(@body pet?: Pet): void;
+    `);
+
+		assert.deepEqual(codes, []);
+	});
+
+	it("needs no $defs when only a read-only property is recursive", async () => {
+		const tools = await compileTools(`
+      model Category {
+        name: string;
+        @visibility(Lifecycle.Read) children: Category[];
+      }
+
+      @doc("Add a category.") @post @route("/categories")
+      op createCategory(@body category: Category): void;
+    `);
+
+		assert.deepEqual(tools.get("create_category")?.inputSchema, {
+			type: "object",
+			properties: { name: { type: "string" } },
+			required: ["name"],
+			additionalProperties: false,
+		});
 	});
 });

@@ -36,6 +36,8 @@ import "@kattebak/typespec-mcp-emitter";
 using Kattebak.Mcp;
 ```
 
+A contract can also use only the decorators, for example because another emitter or a check of your own reads them. Leave this emitter out of `emit` then: every operation compiles, also one that can't be a tool.
+
 ## Derivation
 
 | Value             | Derived from                                                                                                                                                           |
@@ -50,7 +52,7 @@ using Kattebak.Mcp;
 
 The input schema follows these rules:
 
-1. Every `$ref` and single-member `allOf` is inlined, so each schema stands alone.
+1. Every `$ref` and single-member `allOf` is inlined, so each schema stands alone. A model that refers to itself, such as a rule that holds other rules, can't be inlined. It goes in the schema's own `$defs`, and a `$ref` points to it there.
 2. A parameter's own `@doc` replaces the description of the scalar it refers to.
 3. `@doc` on the body model becomes the schema's top-level `description`.
 4. `required` lists the path parameters, the required query and header parameters, and the body's required properties.
@@ -99,19 +101,24 @@ op disableSettingSync(): void;
 
 ## Diagnostics
 
-Every operation is a tool unless `@notTool` covers it. Each of these fails compilation:
+Every operation is a tool unless `@notTool` covers it. These mistakes in a decorator always fail compilation:
 
-| Code                       | Cause                                                                                                           |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `duplicate-tool-name`      | Two tools in one service have the same name. The message names both operations. Give one of them a `@toolName`. |
-| `invalid-tool-name`        | A `@toolName` breaks the name rule.                                                                             |
-| `missing-tool-description` | A tool has neither `@toolDescription` nor `@doc`.                                                               |
-| `body-not-json`            | The request body is not `application/json`, for example multipart, bytes or text.                               |
-| `body-not-object`          | The body is an array or a scalar, so it cannot merge into one object.                                           |
-| `input-name-clash`         | A path, query or header parameter has the same name as a body property.                                         |
-| `recursive-input`          | The input schema refers to itself.                                                                              |
-| `empty-not-tool-reason`    | `@notTool("")`.                                                                                                 |
-| `not-tool-with-override`   | An operation carries `@notTool` and a tool override at once.                                                    |
+| Code                     | Cause                                                        |
+| ------------------------ | ------------------------------------------------------------ |
+| `invalid-tool-name`      | A `@toolName` breaks the name rule.                          |
+| `empty-not-tool-reason`  | `@notTool("")`.                                              |
+| `not-tool-with-override` | An operation carries `@notTool` and a tool override at once. |
+
+These fail when the emitter runs, and then it writes no files. `tsp compile --no-emit` doesn't report them:
+
+| Code                       | Cause                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `duplicate-tool-name`      | Two tools in one service have the same name. The message names both operations. Give one of them a `@toolName`.                                                                                                                                                                                                                                          |
+| `missing-tool-description` | A tool has neither `@toolDescription` nor `@doc`.                                                                                                                                                                                                                                                                                                        |
+| `body-not-json`            | The request body is not `application/json`, for example multipart, bytes or text.                                                                                                                                                                                                                                                                        |
+| `body-not-object`          | The body is an array or a scalar, so it cannot merge into one object.                                                                                                                                                                                                                                                                                    |
+| `input-name-clash`         | A path, query or header parameter has the same name as a body property.                                                                                                                                                                                                                                                                                  |
+| `recursive-input`          | The input refers to itself, and has a part that could make the tool miss fields: a body that is a union or takes extra fields (`...Record<>`), or a model with `extends` or `@discriminator`. Or its request doesn't match one flat input: an optional body with required fields, an optional path parameter, a cookie, or two parameters with one name. |
 
 ## Output
 

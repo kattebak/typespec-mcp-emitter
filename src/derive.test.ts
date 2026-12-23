@@ -32,7 +32,9 @@ async function compileCatalogues(code: string) {
 
 async function diagnosticCodes(code: string): Promise<string[]> {
 	const runner = await createRunner();
-	const diagnostics = await runner.diagnose(code);
+	const diagnostics = await runner.diagnose(code, {
+		emit: ["@kattebak/typespec-mcp-emitter"],
+	});
 	return diagnostics.map((diagnostic) => diagnostic.code);
 }
 
@@ -167,6 +169,47 @@ describe("deriveCatalogues", () => {
     `);
 
 		assert.deepEqual(codes, []);
+	});
+
+	it("compiles a contract that only uses the marks, whatever its operations look like", async () => {
+		const runner = await createRunner();
+		const diagnostics = await runner.diagnose(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      @toolEffect(ToolEffect.Change) @post @route("/tags")
+      op tagPets(@body tags: string[]): void;
+
+      @post @route("/notes")
+      op uploadNotes(@header contentType: "text/plain", @body notes: string): void;
+
+      model Pet { name: string; }
+      @put @route("/pets") op renamePet(@query name: string, @body pet: Pet): void;
+
+      @route("/owners") interface Owners { @get list(): void; }
+      @route("/visits") interface Visits { @get list(): void; }
+    `);
+
+		assert.deepEqual(diagnostics, []);
+	});
+
+	it("writes no file when an operation can't be a tool", async () => {
+		const runner = await createRunner();
+		await runner.diagnose(
+			`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      @doc("List pets.") @get @route("/pets") op listPets(): void;
+      @get @route("/owners") op listOwners(): void;
+    `,
+			{ emit: ["@kattebak/typespec-mcp-emitter"] },
+		);
+
+		assert.deepEqual(
+			[...runner.fs.keys()].filter((path) => path.endsWith(".mcp-tools.json")),
+			[],
+		);
 	});
 
 	it("reports missing-tool-description", async () => {
