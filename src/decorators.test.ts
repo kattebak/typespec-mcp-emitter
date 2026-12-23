@@ -29,6 +29,16 @@ describe("decorators", () => {
 		]);
 	});
 
+	it("reports invalid-tool-input-name for a name a tool can't take", async () => {
+		const codes = await diagnosticCodes(`
+      op listPets(@toolInputName("if match") ifMatch?: string): void;
+    `);
+
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-mcp-emitter/invalid-tool-input-name",
+		]);
+	});
+
 	it("reports empty-not-tool-reason for an empty reason", async () => {
 		const codes = await diagnosticCodes(`
       @notTool("") op listPets(): void;

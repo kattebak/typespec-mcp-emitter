@@ -14,6 +14,18 @@ export const $lib = createTypeSpecLibrary({
 				default: paramMessage`Tool name "${"name"}" must match ^[A-Za-z0-9_.-]{1,128}$.`,
 			},
 		},
+		"invalid-tool-input-name": {
+			severity: "error",
+			messages: {
+				default: paramMessage`Tool input name "${"name"}" must match ^[A-Za-z0-9_.-]{1,64}$.`,
+			},
+		},
+		"tool-input-name-on-body": {
+			severity: "error",
+			messages: {
+				default: paramMessage`Operation ${"operation"} takes "${"name"}" in its body. @toolInputName renames only a path, query or header parameter.`,
+			},
+		},
 		"empty-not-tool-reason": {
 			severity: "error",
 			messages: {
@@ -53,7 +65,7 @@ export const $lib = createTypeSpecLibrary({
 		"input-name-clash": {
 			severity: "error",
 			messages: {
-				default: paramMessage`Operation ${"operation"} has a parameter and a body property both named "${"name"}".`,
+				default: paramMessage`Operation ${"operation"} has two inputs named "${"name"}".`,
 			},
 		},
 		"recursive-input": {
@@ -72,6 +84,11 @@ export const $lib = createTypeSpecLibrary({
 		toolIdempotent: {
 			description: "Tool idempotent hint override for an operation",
 		},
+		toolOpenWorld: {
+			description:
+				"Open world hint of an operation, or of all in an interface or namespace",
+		},
+		toolInputName: { description: "Tool input name of a parameter" },
 		notTool: {
 			description:
 				"Reason an operation, interface or namespace is kept off MCP",

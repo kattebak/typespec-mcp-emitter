@@ -136,6 +136,43 @@ describe("deriveCatalogues", () => {
 		});
 	});
 
+	it("takes the closest @toolOpenWorld, and leaves the hint out without one", async () => {
+		const { catalogues } = await compileCatalogues(`
+      @service(#{ title: "Pet Store" })
+      @toolOpenWorld(false)
+      namespace PetStore {
+        @doc("List pets.") @get @route("/pets") op listPets(): void;
+
+        @doc("Order food.") @toolOpenWorld(true) @post @route("/orders")
+        op orderFood(): void;
+
+        @toolOpenWorld(true) @route("/vets")
+        interface Vets {
+          @doc("Call the vet.") @post call(): void;
+        }
+      }
+
+      @service(#{ title: "Toy Store" })
+      @route("/toys")
+      namespace ToyStore {
+        @doc("List toys.") @get op listToys(): void;
+      }
+    `);
+
+		assert.deepEqual(
+			catalogues.flatMap(({ tools }) =>
+				tools.map(({ name, annotations }) => [name, annotations.openWorldHint]),
+			),
+			[
+				["list_pets", false],
+				["order_food", true],
+				["call", true],
+				["list_toys", undefined],
+			],
+		);
+		assert.ok(!("openWorldHint" in catalogues[1].tools[0].annotations));
+	});
+
 	it("reports duplicate-tool-name across two interfaces in one service", async () => {
 		const codes = await diagnosticCodes(`
       @service(#{ title: "Pet Store" })

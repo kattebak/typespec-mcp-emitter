@@ -229,6 +229,63 @@ describe("input schemas", () => {
 		]);
 	});
 
+	it("names a parameter as @toolInputName says, and keeps its name in the request", async () => {
+		const tools = await compileTools(`
+      @doc("Rename a pet.") @put
+      @route("/pets/{petId}")
+      op renamePet(
+        @path petId: string,
+        @doc("The etag you read.") @toolInputName("ifMatch")
+        @header("If-Match") ifMatch: string,
+        @body pet: { name: string },
+      ): void;
+      @doc("Get a pet.") @get @route("/pets/{petId}")
+      op getPet(@path petId: string, @header("If-Match") ifMatch?: string): void;
+    `);
+
+		const renamed = tools.get("rename_pet");
+		assert.deepEqual(renamed?.inputSchema.required, [
+			"petId",
+			"ifMatch",
+			"name",
+		]);
+		assert.deepEqual(renamed?.inputSchema.properties.ifMatch, {
+			type: "string",
+			description: "The etag you read.",
+		});
+		assert.deepEqual(renamed?.binding.headerParameters, ["ifMatch"]);
+		assert.deepEqual(renamed?.binding.wireNames, { ifMatch: "If-Match" });
+
+		const kept = tools.get("get_pet");
+		assert.deepEqual(kept?.binding.headerParameters, ["If-Match"]);
+		assert.ok(kept && !("wireNames" in kept.binding));
+	});
+
+	it("reports input-name-clash when @toolInputName gives a taken name", async () => {
+		const codes = await diagnosticCodes(`
+      @doc("Get a pet.") @get @route("/pets/{etag}")
+      op getPet(
+        @path etag: string,
+        @toolInputName("etag") @header("If-Match") ifMatch?: string,
+      ): void;
+    `);
+
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-mcp-emitter/input-name-clash",
+		]);
+	});
+
+	it("reports tool-input-name-on-body for a body property", async () => {
+		const codes = await diagnosticCodes(`
+      @doc("Add a pet.") @post @route("/pets")
+      op addPet(@body pet: { @toolInputName("title") name: string }): void;
+    `);
+
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-mcp-emitter/tool-input-name-on-body",
+		]);
+	});
+
 	it("describes rules inside rules with $defs and checks them at every depth", async () => {
 		const tools = await compileTools(`
       model AllOf { test: "allof"; tests: Test[]; }

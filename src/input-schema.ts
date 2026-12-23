@@ -5,9 +5,11 @@ import {
 	getTypeName,
 	type Namespace,
 	type Program,
+	walkPropertiesInherited,
 } from "@typespec/compiler";
-import type { HttpOperation } from "@typespec/http";
+import type { HttpOperation, HttpOperationParameter } from "@typespec/http";
 import { getOpenAPI3 } from "@typespec/openapi3";
+import { getToolInputName } from "./decorators.js";
 import { createDiagnostic } from "./lib.js";
 
 export type JsonObject = { [key: string]: unknown };
@@ -298,13 +300,19 @@ function isObjectSchema(schema: JsonObject): boolean {
 
 /** Whether the tool takes exactly the fields this operation sends, and requires none that the request can leave out. */
 function matchesRequest(
+	program: Program,
 	{ properties, required }: InputSchema,
 	{ parameters, body }: HttpOperation["parameters"],
 	bodyNames: string[],
 ): boolean {
-	const names = [...parameters.map(({ name }) => name), ...bodyNames];
+	const names = [
+		...parameters.map((parameter) => inputNameOf(program, parameter)),
+		...bodyNames,
+	];
 	const omittable = [
-		...parameters.filter(({ param }) => param.optional).map(({ name }) => name),
+		...parameters
+			.filter(({ param }) => param.optional)
+			.map((parameter) => inputNameOf(program, parameter)),
 		...(body?.property?.optional ? bodyNames : []),
 	];
 	return (
@@ -314,7 +322,16 @@ function matchesRequest(
 	);
 }
 
+/** The name a parameter has in the tool: its name in the request, unless `@toolInputName` gives another. */
+export function inputNameOf(
+	program: Program,
+	parameter: HttpOperationParameter,
+): string {
+	return getToolInputName(program, parameter.param) ?? parameter.name;
+}
+
 export function deriveInputSchema(
+	program: Program,
 	document: JsonObject,
 	httpOperation: HttpOperation,
 ): [InputSchema, readonly Diagnostic[]] {
@@ -334,6 +351,9 @@ export function deriveInputSchema(
 	const parameters = Array.isArray(openApiOperation.parameters)
 		? openApiOperation.parameters.filter(isJsonObject)
 		: [];
+	const renames = httpOperation.parameters.parameters.some(
+		({ param }) => getToolInputName(program, param) !== undefined,
+	);
 	for (const reference of parameters) {
 		const parameter = isString(reference.$ref)
 			? flattener.resolve(reference.$ref)
@@ -345,18 +365,44 @@ export function deriveInputSchema(
 		) {
 			continue;
 		}
+		const declared = httpOperation.parameters.parameters.find(
+			({ type, name }) => type === parameter.in && name === parameter.name,
+		);
+		const name = declared ? inputNameOf(program, declared) : parameter.name;
+		if (renames && name in inputSchema.properties) {
+			diagnostics.add(
+				createDiagnostic({
+					code: "input-name-clash",
+					target: operation,
+					format: { operation: getTypeName(operation), name },
+				}),
+			);
+			continue;
+		}
 		const parameterSchema = child(parameter, "schema");
 		recursive ||= flattener.holdsRecursion(parameterSchema);
 		const schema = flattener.flatten(parameterSchema);
-		inputSchema.properties[parameter.name] = isString(parameter.description)
+		inputSchema.properties[name] = isString(parameter.description)
 			? { ...schema, description: parameter.description }
 			: schema;
 		if (parameter.in === "path" || parameter.required === true) {
-			inputSchema.required.push(parameter.name);
+			inputSchema.required.push(name);
 		}
 	}
 
 	const body = httpOperation.parameters.body;
+	if (body?.type.kind === "Model") {
+		for (const property of walkPropertiesInherited(body.type)) {
+			if (getToolInputName(program, property) === undefined) continue;
+			diagnostics.add(
+				createDiagnostic({
+					code: "tool-input-name-on-body",
+					target: property,
+					format: { operation: getTypeName(operation), name: property.name },
+				}),
+			);
+		}
+	}
 	if (body !== undefined) {
 		const isJson =
 			body.bodyKind === "single" &&
@@ -427,7 +473,9 @@ export function deriveInputSchema(
 	}
 
 	if (recursive) {
-		if (!matchesRequest(inputSchema, httpOperation.parameters, bodyNames)) {
+		if (
+			!matchesRequest(program, inputSchema, httpOperation.parameters, bodyNames)
+		) {
 			flattener.uncarried ??= "request";
 		}
 		const { uncarried } = flattener;

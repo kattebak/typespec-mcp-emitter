@@ -2,6 +2,7 @@ import type {
 	DecoratorContext,
 	EnumMember,
 	Interface,
+	ModelProperty,
 	Namespace,
 	Operation,
 	Program,
@@ -16,6 +17,7 @@ export const TOOL_EFFECTS = ["Read", "Change", "Destroy"] as const;
 export type ToolEffect = (typeof TOOL_EFFECTS)[number];
 
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+const INPUT_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const OVERRIDE_KEYS = [
 	StateKeys.toolName,
@@ -105,6 +107,45 @@ export function getToolIdempotent(
 	return program.stateMap(StateKeys.toolIdempotent).get(target);
 }
 
+export function $toolOpenWorld(
+	context: DecoratorContext,
+	target: Operation | Interface | Namespace,
+	openWorld: boolean,
+): void {
+	context.program.stateMap(StateKeys.toolOpenWorld).set(target, openWorld);
+}
+
+export function getToolOpenWorld(
+	program: Program,
+	target: Operation,
+): boolean | undefined {
+	return nearestMark(program.stateMap(StateKeys.toolOpenWorld), target);
+}
+
+export function $toolInputName(
+	context: DecoratorContext,
+	target: ModelProperty,
+	name: string,
+): void {
+	if (!INPUT_NAME_PATTERN.test(name)) {
+		reportDiagnostic(context.program, {
+			code: "invalid-tool-input-name",
+			target: context.decoratorTarget,
+			format: { name },
+		});
+		return;
+	}
+
+	context.program.stateMap(StateKeys.toolInputName).set(target, name);
+}
+
+export function getToolInputName(
+	program: Program,
+	target: ModelProperty,
+): string | undefined {
+	return program.stateMap(StateKeys.toolInputName).get(target);
+}
+
 export function $notTool(
 	context: DecoratorContext,
 	target: Operation | Interface | Namespace,
@@ -125,14 +166,21 @@ export function getNotToolReason(
 	program: Program,
 	target: Operation,
 ): string | undefined {
-	const reasons = program.stateMap(StateKeys.notTool);
-	const own = reasons.get(target);
+	return nearestMark(program.stateMap(StateKeys.notTool), target);
+}
+
+/** The mark on the operation itself, else on its interface, else on the closest namespace around it. */
+function nearestMark<Mark>(
+	marks: Map<Type, Mark>,
+	target: Operation,
+): Mark | undefined {
+	const own = marks.get(target);
 	if (own !== undefined) {
 		return own;
 	}
 
 	if (target.interface !== undefined) {
-		const inherited = reasons.get(target.interface);
+		const inherited = marks.get(target.interface);
 		if (inherited !== undefined) {
 			return inherited;
 		}
@@ -140,9 +188,9 @@ export function getNotToolReason(
 
 	let scope = target.interface?.namespace ?? target.namespace;
 	while (scope !== undefined) {
-		const reason = reasons.get(scope);
-		if (reason !== undefined) {
-			return reason;
+		const mark = marks.get(scope);
+		if (mark !== undefined) {
+			return mark;
 		}
 		scope = scope.namespace;
 	}
