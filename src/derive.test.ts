@@ -226,6 +226,86 @@ describe("deriveCatalogues", () => {
 		]);
 	});
 
+	it("gives a preset with its own effect the hints of that effect", async () => {
+		const { catalogues } = await compileCatalogues(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      @toolEffect(ToolEffect.Change)
+      @toolPreset("lock_page", #{ locked: true }, "Lock it.", ToolEffect.Destroy)
+      @toolPreset("unlock_page", #{ locked: false }, "Unlock it.")
+      @put @route("/page")
+      op lockPage(locked: boolean): void;
+    `);
+
+		assert.deepEqual(
+			catalogues[0].tools.map(({ annotations }) => annotations),
+			[
+				{ readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+				{ readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+			],
+		);
+	});
+
+	it("writes the fixed inputs as JSON, also inside a list or a model", async () => {
+		const { catalogues } = await compileCatalogues(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      enum Mood { Calm, Wild: "wild" }
+      model Wish { mood: Mood; }
+
+      @toolPreset("preset", #{
+        plain: Mood.Calm,
+        nullable: Mood.Wild,
+        text: Mood.Calm,
+        list: #[Mood.Calm, "wild"],
+        nested: #{ mood: Mood.Wild },
+        since: utcDateTime.fromISO("2026-01-02T03:04:05Z"),
+        none: null,
+      }, "Fix it all.")
+      @post @route("/pets")
+      op change(plain: Mood, nullable: Mood | null, text: string, list: Mood[], nested: Wish, since: utcDateTime, none: Mood | null): void;
+    `);
+
+		assert.deepEqual(catalogues[0].tools[0].binding.fixedInputs, {
+			plain: "Calm",
+			nullable: "wild",
+			text: "Calm",
+			list: ["Calm", "wild"],
+			nested: { mood: "wild" },
+			since: "2026-01-02T03:04:05Z",
+			none: null,
+		});
+	});
+
+	for (const [type, value] of [
+		["Mood | null", '"Clam"'],
+		["Mood[]", '#["Clam"]'],
+		["boolean", '"false"'],
+		["int32", '"many"'],
+		["utcDateTime", '"yesterday"'],
+		["Family", '#{ children: #[#{ children: "none" }] }'],
+	]) {
+		it(`reports invalid-tool-preset for ${value} as ${type}`, async () => {
+			const codes = await diagnosticCodes(`
+        @service(#{ title: "Pet Store" })
+        namespace PetStore;
+
+        enum Mood { Calm, Wild }
+        model Family { children: Family[]; }
+
+        @toolPreset("preset", #{ input: ${value} }, "Fix it.")
+        @post @route("/pets")
+        op change(input: ${type}): void;
+      `);
+
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/invalid-tool-preset",
+			]);
+		});
+	}
+
 	it("reports invalid-tool-preset for an input the operation lacks, or a value it refuses", async () => {
 		const codes = await diagnosticCodes(`
       @service(#{ title: "Pet Store" })

@@ -17,6 +17,8 @@ import {
 	type HttpVerb,
 } from "@typespec/http";
 import { resolveOperationId } from "@typespec/openapi";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import {
 	getNotToolReason,
 	getToolDescription,
@@ -106,6 +108,10 @@ const EFFECT_HINTS: Record<
 	Destroy: { readOnlyHint: false, destructiveHint: true },
 };
 
+// OpenAPI has formats of its own, such as `decimal`. Those say nothing here.
+const ajv = new Ajv2020({ strict: false, logger: false });
+addFormats(ajv);
+
 export function toSnakeCase(name: string): string {
 	return name
 		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
@@ -187,17 +193,16 @@ function deriveBinding(
 
 function applyPreset(
 	{ inputSchema, annotations, binding }: Omit<Tool, "name" | "description">,
-	{ name, inputs, description }: ToolPreset,
+	{ name, inputs, description, effect }: ToolPreset,
 	operation: Operation,
 ): [Tool, readonly Diagnostic[]] {
 	const diagnostics = createDiagnosticCollector();
 	const fixed = new Set(Object.keys(inputs));
 	for (const [input, value] of Object.entries(inputs)) {
 		const property = inputSchema.properties[input];
-		const accepted = property?.enum;
 		if (
 			property !== undefined &&
-			(!Array.isArray(accepted) || accepted.includes(value))
+			ajv.validate({ ...property, $defs: inputSchema.$defs ?? {} }, value)
 		) {
 			continue;
 		}
@@ -224,7 +229,10 @@ function applyPreset(
 				),
 				required: inputSchema.required.filter((input) => !fixed.has(input)),
 			},
-			annotations,
+			annotations: {
+				...annotations,
+				...(effect === undefined ? {} : EFFECT_HINTS[effect]),
+			},
 			binding: { ...binding, fixedInputs: inputs },
 		},
 		diagnostics.diagnostics,
