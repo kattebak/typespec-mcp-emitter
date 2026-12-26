@@ -359,6 +359,7 @@ describe("deriveCatalogues", () => {
 		["input: plainTime", '"noon"'],
 		['@encode("seconds", int32) input: duration', 'duration.fromISO("PT0.5S")'],
 		["input: int32", 'Seconds.fromISO("PT0.5S")'],
+		["input: string", 'HttpDate.fromISO("2026-01-02T03:04:05.5Z")'],
 		["input: unixTimestamp32", 'plainDate.fromISO("2026-01-02")'],
 		["input: unixTimestamp32", 'utcDateTime.fromISO("2026-01-02T03:04:05.5Z")'],
 		[
@@ -376,6 +377,7 @@ describe("deriveCatalogues", () => {
         enum Mood { Calm, Wild }
         model Family { children: Family[]; }
         @encode("seconds", int32) scalar Seconds extends duration;
+        @encode("rfc7231") scalar HttpDate extends utcDateTime;
 
         @toolPreset("preset", #{ input: ${value} }, "Fix it.")
         @post @route("/pets")

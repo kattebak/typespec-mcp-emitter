@@ -91,10 +91,10 @@ function scalarToJson(
 		const iso = String(write({ ...encode, encoding: "rfc3339" }));
 		const seconds = Date.parse(iso) / 1000;
 		if (encode.encoding === "unixTimestamp") {
-			// Only a point in time has a Unix time: a plain date stays text.
+			// Only a `utcDateTime` gets a Unix time here. Any other date stays text, and is refused.
 			return typeof write(encode) === "number" ? seconds : iso;
 		}
-		return Number.isInteger(seconds) ? write(encode) : iso;
+		return Number.isInteger(seconds) ? write(encode) : seconds;
 	}
 	return write({ ...encode, type: program.checker.getStdType("float64") });
 }
