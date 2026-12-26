@@ -192,7 +192,7 @@ When `@toolInputName` renames an input, the lists in `binding` hold its name in 
 
 The tool of a `@toolPreset` lacks the fixed inputs in its `inputSchema`. The lists in `binding` still hold them, and `binding.fixedInputs` gives their values, for example `{ "status": "Reserved" }`. A server puts these over what the caller gave, so a fixed input always has its fixed value.
 
-A fixed value written as TypeSpec gets the `@encode` of its input: `duration.fromISO("PT1H")` on an input with `@encode("seconds", int32)` becomes `3600`. A `utcDateTime` in a header becomes an HTTP date, such as `Fri, 02 Jan 2026 03:04:05 GMT`. A plain number or text is taken as it is, so write it the way the request needs it: `3600`. Do that too when the input is a union in which more than one member could hold the value.
+A fixed value written as TypeSpec gets the `@encode` of its input: `duration.fromISO("PT1H")` on an input with `@encode("seconds", int32)` becomes `3600`. A value that the encoding can't hold, such as half a second in whole seconds, gives `invalid-tool-preset`. In a header whose type is `utcDateTime` or `offsetDateTime` itself, a date becomes an HTTP date, such as `Fri, 02 Jan 2026 03:04:05 GMT`. A plain number or text is taken as it is, so write it the way the request needs it: `3600`. Do that too when the input is a union in which more than one member could hold the value.
 
 The tools of one operation share its hints. Where one of them does more or less harm than the operation's effect says, give it its own effect, or it tells the assistant something wrong:
 

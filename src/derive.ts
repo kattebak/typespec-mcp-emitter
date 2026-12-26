@@ -5,6 +5,7 @@ import {
 	getNamespaceFullName,
 	getService,
 	getTypeName,
+	type ModelProperty,
 	type Operation,
 	type Program,
 } from "@typespec/compiler";
@@ -38,6 +39,7 @@ import {
 	type JsonObject,
 } from "./input-schema.js";
 import { createDiagnostic } from "./lib.js";
+import { toJson } from "./preset-value.js";
 
 export interface ToolAnnotations {
 	readOnlyHint: boolean;
@@ -218,13 +220,21 @@ function deriveBinding(
 }
 
 function applyPreset(
+	program: Program,
 	{ inputSchema, annotations, binding }: Omit<Tool, "name" | "description">,
 	{ name, inputs, description, effect }: ToolPreset,
+	inputProperties: ReadonlyMap<string, ModelProperty>,
 	operation: Operation,
 ): [Tool, readonly Diagnostic[]] {
 	const diagnostics = createDiagnosticCollector();
+	const fixedInputs = Object.fromEntries(
+		Object.entries(inputs).map(([input, value]) => [
+			input,
+			toJson(program, value, inputProperties.get(input)),
+		]),
+	);
 	const fixed = new Set(Object.keys(inputs));
-	for (const [input, value] of Object.entries(inputs)) {
+	for (const [input, value] of Object.entries(fixedInputs)) {
 		const property = inputSchema.properties[input];
 		if (
 			property !== undefined &&
@@ -259,7 +269,7 @@ function applyPreset(
 				...annotations,
 				...(effect === undefined ? {} : EFFECT_HINTS[effect]),
 			},
-			binding: { ...binding, fixedInputs: inputs },
+			binding: { ...binding, fixedInputs },
 		},
 		diagnostics.diagnostics,
 	];
@@ -288,10 +298,12 @@ function deriveTools(
 				[inputNameOf(program, parameter), parameter.param] as const,
 		),
 	]);
-	const presets = getToolPresets(program, operation, inputProperties);
+	const presets = getToolPresets(program, operation);
 	if (presets.length > 0) {
 		const tools = presets.map((preset) =>
-			diagnostics.pipe(applyPreset(request, preset, operation)),
+			diagnostics.pipe(
+				applyPreset(program, request, preset, inputProperties, operation),
+			),
 		);
 		return [tools, diagnostics.diagnostics];
 	}

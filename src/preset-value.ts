@@ -7,6 +7,7 @@ import {
 	type Program,
 	resolveEncodedName,
 	type Scalar,
+	type ScalarValue,
 	serializeValueAsJson,
 	type Type,
 	type Union,
@@ -75,6 +76,28 @@ function memberFor(union: Union, value: object): Type | undefined {
 	return members.length === 1 ? members[0] : undefined;
 }
 
+/** The compiler rounds to whole units without a word. This keeps what doesn't fit, so the schema refuses it. */
+function scalarToJson(
+	program: Program,
+	value: ScalarValue,
+	encode: EncodeData | undefined,
+): unknown {
+	const write = (encodeAs: EncodeData | undefined) =>
+		serializeValueAsJson(program, value, value.type, encodeAs);
+	if (encode === undefined) {
+		return write(undefined);
+	}
+	if (encode.encoding === "unixTimestamp" || encode.encoding === "rfc7231") {
+		const iso = String(write({ ...encode, encoding: "rfc3339" }));
+		const seconds = Date.parse(iso) / 1000;
+		if (encode.encoding === "unixTimestamp") {
+			return seconds;
+		}
+		return Number.isInteger(seconds) ? write(encode) : iso;
+	}
+	return write({ ...encode, type: program.checker.getStdType("float64") });
+}
+
 /**
  * The JSON of a value that TypeSpec gave a decorator: plain JSON already, except for a value such as an
  * enum member or a date. A date or duration gets the encoding of the place it goes to, when `target` gives that.
@@ -97,12 +120,14 @@ export function toJson(
 
 	const typed = value as Value;
 	if (isValue(typed)) {
-		return serializeValueAsJson(
+		if (typed.valueKind !== "ScalarValue") {
+			return serializeValueAsJson(program, typed, typed.type);
+		}
+		const scalar = target?.kind === "Scalar" ? target : typed.scalar;
+		return scalarToJson(
 			program,
 			typed,
-			typed.type,
-			encode ??
-				(target?.kind === "Scalar" ? scalarEncode(program, target) : undefined),
+			encode ?? scalarEncode(program, scalar),
 		);
 	}
 

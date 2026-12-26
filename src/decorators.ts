@@ -9,7 +9,6 @@ import type {
 	Type,
 } from "@typespec/compiler";
 import { reportDiagnostic, StateKeys } from "./lib.js";
-import { toJson } from "./preset-value.js";
 
 export const namespace = "Kattebak.Mcp";
 
@@ -31,7 +30,10 @@ const OVERRIDE_KEYS = [
 
 export interface ToolPreset {
 	name: string;
-	/** The JSON value of each input the tool fills in itself, by its name in the tool. */
+	/**
+	 * The value of each input the tool fills in itself, by its name in the tool.
+	 * It is as TypeSpec gives it to a decorator: plain JSON, or a value such as an enum member or a date.
+	 */
 	inputs: Record<string, unknown>;
 	description: string;
 	/** Only when the tool has another effect than its operation. */
@@ -186,29 +188,17 @@ export function $toolPreset(
 		description,
 		...(effect === undefined ? {} : { effect: toToolEffect(effect) }),
 	};
-	// The values stay as TypeSpec gives them, until getToolPresets knows how their inputs encode them.
 	// TypeSpec runs the decorator closest to the operation first.
-	const presets = context.program.stateMap(StateKeys.toolPreset);
-	presets.set(target, [preset, ...(presets.get(target) ?? [])]);
+	context.program
+		.stateMap(StateKeys.toolPreset)
+		.set(target, [preset, ...getToolPresets(context.program, target)]);
 }
 
-/** Give the property behind each input, by its name in the tool, to have the values encoded as those say. */
 export function getToolPresets(
 	program: Program,
 	target: Operation,
-	properties?: ReadonlyMap<string, ModelProperty>,
 ): readonly ToolPreset[] {
-	const presets: readonly ToolPreset[] =
-		program.stateMap(StateKeys.toolPreset).get(target) ?? [];
-	return presets.map((preset) => ({
-		...preset,
-		inputs: Object.fromEntries(
-			Object.entries(preset.inputs).map(([input, value]) => [
-				input,
-				toJson(program, value, properties?.get(input)),
-			]),
-		),
-	}));
+	return program.stateMap(StateKeys.toolPreset).get(target) ?? [];
 }
 
 export function $notTool(

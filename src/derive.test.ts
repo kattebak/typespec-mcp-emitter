@@ -357,6 +357,12 @@ describe("deriveCatalogues", () => {
 		["@header input: utcDateTime", '"yesterday"'],
 		["@header input: utcDateTime", '"2026-01-02T03:04:05Z"'],
 		["input: plainTime", '"noon"'],
+		['@encode("seconds", int32) input: duration', 'duration.fromISO("PT0.5S")'],
+		["input: unixTimestamp32", 'utcDateTime.fromISO("2026-01-02T03:04:05.5Z")'],
+		[
+			"@header input: utcDateTime",
+			'utcDateTime.fromISO("2026-01-02T03:04:05.5Z")',
+		],
 		['@pattern("^\\\\d{4}\\\\-\\\\d{2}$") input: string', '"2026"'],
 		["input: Family", '#{ children: #[#{ children: "none" }] }'],
 	]) {
