@@ -279,15 +279,88 @@ describe("deriveCatalogues", () => {
 		});
 	});
 
-	for (const [type, value] of [
-		["Mood | null", '"Clam"'],
-		["Mood[]", '#["Clam"]'],
-		["boolean", '"false"'],
-		["int32", '"many"'],
-		["utcDateTime", '"yesterday"'],
-		["Family", '#{ children: #[#{ children: "none" }] }'],
+	it("encodes a fixed date or duration as its input says, also inside a list or a model", async () => {
+		const { catalogues } = await compileCatalogues(`
+      @service(#{ title: "Pet Store" })
+      namespace PetStore;
+
+      @encode("seconds", int32) scalar Seconds extends duration;
+      model Walk {
+        @encodedName("application/json", "max") @encode("seconds", float32) longest: duration;
+      }
+
+      @toolPreset("preset", #{
+        since: utcDateTime.fromISO("2026-01-02T03:04:05Z"),
+        until: utcDateTime.fromISO("2026-01-02T03:04:05Z"),
+        nap: duration.fromISO("PT1H"),
+        naps: #[duration.fromISO("PT1M")],
+        walk: #{ max: duration.fromISO("PT0.5S") },
+        plain: duration.fromISO("PT1H"),
+      }, "Fix it all.")
+      @post @route("/pets")
+      op change(
+        @toolInputName("since") @header("If-Modified-Since") modified: utcDateTime,
+        @encode("unixTimestamp", int32) @query until: utcDateTime,
+        @encode("seconds", int32) nap: duration | null,
+        naps: Seconds[],
+        walk: Walk | null,
+        plain: duration,
+      ): void;
+    `);
+
+		assert.deepEqual(catalogues[0].tools[0].binding.fixedInputs, {
+			since: "Fri, 02 Jan 2026 03:04:05 GMT",
+			until: 1767323045,
+			nap: 3600,
+			naps: [60],
+			walk: { max: 0.5 },
+			plain: "PT1H",
+		});
+	});
+
+	for (const [input, value] of [
+		["input: int8", "-128"],
+		["input: uint8", "255"],
+		["input: uint32", "4294967295"],
+		["input: plainTime", 'plainTime.fromISO("12:00:00")'],
+		["@header input: utcDateTime", '"Fri, 02 Jan 2026 03:04:05 GMT"'],
+		// Unicode mode refuses the first pattern, and only unicode mode can read the second.
+		['@pattern("^\\\\d{4}\\\\-\\\\d{2}$") input: string', '"2026-01"'],
+		['@pattern("^\\\\p{L}+$") input: string', '"Zoë"'],
 	]) {
-		it(`reports invalid-tool-preset for ${value} as ${type}`, async () => {
+		it(`takes the preset value ${value} for ${input}`, async () => {
+			const codes = await diagnosticCodes(`
+        @service(#{ title: "Pet Store" })
+        namespace PetStore;
+
+        @toolPreset("preset", #{ input: ${value} }, "Fix it.")
+        @post @route("/pets")
+        op change(${input}): void;
+      `);
+
+			assert.deepEqual(codes, []);
+		});
+	}
+
+	for (const [input, value] of [
+		["input: Mood | null", '"Clam"'],
+		["input: Mood[]", '#["Clam"]'],
+		["input: boolean", '"false"'],
+		["input: int32", '"many"'],
+		["input: int8", "-129"],
+		["input: int16", "32768"],
+		["input: uint8", "300"],
+		["input: uint16", "65536"],
+		["input: uint32", "4294967296"],
+		["input: uint64", "-1"],
+		["input: utcDateTime", '"yesterday"'],
+		["@header input: utcDateTime", '"yesterday"'],
+		["@header input: utcDateTime", '"2026-01-02T03:04:05Z"'],
+		["input: plainTime", '"noon"'],
+		['@pattern("^\\\\d{4}\\\\-\\\\d{2}$") input: string', '"2026"'],
+		["input: Family", '#{ children: #[#{ children: "none" }] }'],
+	]) {
+		it(`reports invalid-tool-preset for ${value} as ${input}`, async () => {
 			const codes = await diagnosticCodes(`
         @service(#{ title: "Pet Store" })
         namespace PetStore;
@@ -297,7 +370,7 @@ describe("deriveCatalogues", () => {
 
         @toolPreset("preset", #{ input: ${value} }, "Fix it.")
         @post @route("/pets")
-        op change(input: ${type}): void;
+        op change(${input}): void;
       `);
 
 			assert.deepEqual(codes, [

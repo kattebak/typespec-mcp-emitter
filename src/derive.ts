@@ -108,7 +108,7 @@ const EFFECT_HINTS: Record<
 	Destroy: { readOnlyHint: false, destructiveHint: true },
 };
 
-/** TypeSpec takes any pattern JavaScript can read. Unicode mode refuses some of those, such as `\\-`. */
+/** TypeSpec takes any pattern JavaScript can read. Unicode mode refuses some of those, such as `\-`. */
 const patternEngine = Object.assign(
 	(pattern: string): RegExp => {
 		try {

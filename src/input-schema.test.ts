@@ -275,6 +275,48 @@ describe("input schemas", () => {
 		]);
 	});
 
+	it("reports input-name-clash when @toolInputName gives the name of a read-only body property", async () => {
+		const codes = await diagnosticCodes(`
+      model Pet { name: string; @visibility(Lifecycle.Read) etag: string; }
+
+      @doc("Change a pet.") @put @route("/pets")
+      op changePet(
+        @toolInputName("etag") @header("If-Match") ifMatch?: string,
+        @body pet: Pet,
+      ): void;
+    `);
+
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-mcp-emitter/input-name-clash",
+		]);
+	});
+
+	it("keeps the parameters in a @bodyRoot out of the body, and renames them", async () => {
+		const tools = await compileTools(`
+      model Pet {
+        @visibility(Lifecycle.Read, Lifecycle.Update) @toolInputName("pet") @path petId: string;
+        @toolInputName("ifMatch") @header("If-Match") etag?: string;
+        name: string;
+      }
+
+      @doc("Add a pet.") @post @route("/pets")
+      op addPet(@bodyRoot pet: Pet): void;
+      @doc("Change a pet.") @patch(#{ implicitOptionality: false }) @route("/pets")
+      op changePet(@bodyRoot pet: Pet): void;
+    `);
+
+		const added = tools.get("add_pet")?.binding;
+		assert.deepEqual(added?.pathParameters, []);
+		assert.deepEqual(added?.headerParameters, ["ifMatch"]);
+		assert.deepEqual(added?.bodyProperties, ["name"]);
+
+		const changed = tools.get("change_pet")?.binding;
+		assert.deepEqual(changed?.pathParameters, ["pet"]);
+		assert.deepEqual(changed?.headerParameters, ["ifMatch"]);
+		assert.deepEqual(changed?.bodyProperties, ["name"]);
+		assert.deepEqual(changed?.wireNames, { pet: "petId", ifMatch: "If-Match" });
+	});
+
 	it("reports tool-input-name-on-body for a body property", async () => {
 		const codes = await diagnosticCodes(`
       @doc("Add a pet.") @post @route("/pets")

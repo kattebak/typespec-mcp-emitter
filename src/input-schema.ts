@@ -14,6 +14,7 @@ import {
 	type HttpOperationParameter,
 	isBodyRoot,
 	isMetadata,
+	isStatusCode,
 } from "@typespec/http";
 import { getOpenAPI3 } from "@typespec/openapi3";
 import { getToolInputName } from "./decorators.js";
@@ -350,8 +351,12 @@ export function bodyPropertiesOf(
 	}
 	const holdsParameters =
 		body.property !== undefined && isBodyRoot(program, body.property);
+	const isParameter = (property: ModelProperty) =>
+		holdsParameters &&
+		isMetadata(program, property) &&
+		!isStatusCode(program, property);
 	return [...walkPropertiesInherited(body.type)]
-		.filter((property) => !(holdsParameters && isMetadata(program, property)))
+		.filter((property) => !isParameter(property))
 		.map((property) => [
 			resolveEncodedName(program, property, "application/json"),
 			property,

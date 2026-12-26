@@ -49,15 +49,20 @@ describe("decorators", () => {
 		]);
 	});
 
-	it("reports not-tool-with-override for @notTool beside @toolEffect", async () => {
-		const codes = await diagnosticCodes(`
-      @notTool("internal") @toolEffect(ToolEffect.Read) op listPets(): void;
-    `);
+	for (const override of [
+		"@toolEffect(ToolEffect.Read)",
+		"@toolOpenWorld(true)",
+	]) {
+		it(`reports not-tool-with-override for @notTool beside ${override}`, async () => {
+			const codes = await diagnosticCodes(`
+        @notTool("internal") ${override} op listPets(): void;
+      `);
 
-		assert.deepEqual(codes, [
-			"@kattebak/typespec-mcp-emitter/not-tool-with-override",
-		]);
-	});
+			assert.deepEqual(codes, [
+				"@kattebak/typespec-mcp-emitter/not-tool-with-override",
+			]);
+		});
+	}
 
 	it("covers an operation nested two namespaces down from a @notTool namespace", async () => {
 		const runner = await createRunner();

@@ -1,25 +1,15 @@
-import {
-	type DecoratorContext,
-	type EncodeData,
-	type EnumMember,
-	getEncode,
-	type Interface,
-	isValue,
-	type Model,
-	type ModelProperty,
-	type Namespace,
-	type Operation,
-	type Program,
-	resolveEncodedName,
-	type Scalar,
-	serializeValueAsJson,
-	type Type,
-	type Union,
-	type Value,
-	walkPropertiesInherited,
+import type {
+	DecoratorContext,
+	EnumMember,
+	Interface,
+	ModelProperty,
+	Namespace,
+	Operation,
+	Program,
+	Type,
 } from "@typespec/compiler";
-import { isHeader } from "@typespec/http";
 import { reportDiagnostic, StateKeys } from "./lib.js";
+import { toJson } from "./preset-value.js";
 
 export const namespace = "Kattebak.Mcp";
 
@@ -57,113 +47,6 @@ function toToolEffect({ name }: EnumMember): ToolEffect {
 		throw new Error(`Unknown ToolEffect member ${name}`);
 	}
 	return name;
-}
-
-function baseScalars(scalar: Scalar): Scalar[] {
-	return scalar.baseScalar === undefined
-		? [scalar]
-		: [scalar, ...baseScalars(scalar.baseScalar)];
-}
-
-function isArrayModel(type: Type): type is Model {
-	return type.kind === "Model" && type.indexer?.key.name === "integer";
-}
-
-function propertyEncode(
-	program: Program,
-	property: ModelProperty,
-): EncodeData | undefined {
-	const encode = getEncode(program, property);
-	if (encode !== undefined || !isHeader(program, property)) {
-		return encode;
-	}
-	// The OpenAPI document gives a date in a header the format `http-date`, without an @encode.
-	const { checker } = program;
-	return property.type.kind === "Scalar" &&
-		(checker.isStdType(property.type, "utcDateTime") ||
-			checker.isStdType(property.type, "offsetDateTime"))
-		? { encoding: "rfc7231", type: checker.getStdType("string") }
-		: undefined;
-}
-
-function unionMembers(union: Union): Type[] {
-	return [...union.variants.values()].flatMap(({ type }) =>
-		type.kind === "Union" ? unionMembers(type) : [type],
-	);
-}
-
-/** The member of the union that holds the value, when only one can. */
-function memberFor(union: Union, value: object): Type | undefined {
-	const typed = value as Value;
-	const members = unionMembers(union).filter((type) => {
-		if (Array.isArray(value)) {
-			return isArrayModel(type);
-		}
-		if (isValue(typed)) {
-			return (
-				typed.valueKind === "ScalarValue" &&
-				type.kind === "Scalar" &&
-				baseScalars(type).at(-1) === baseScalars(typed.scalar).at(-1)
-			);
-		}
-		return type.kind === "Model" && !isArrayModel(type);
-	});
-	return members.length === 1 ? members[0] : undefined;
-}
-
-/**
- * TypeSpec hands a decorator plain JSON, except for a value such as an enum member or a date.
- * Those are written as the `@encode` of the place they go to says.
- */
-function toJson(
-	program: Program,
-	value: unknown,
-	target?: Type,
-	encode?: EncodeData,
-): unknown {
-	if (typeof value !== "object" || value === null) {
-		return value;
-	}
-	if (target?.kind === "ModelProperty") {
-		return toJson(
-			program,
-			value,
-			target.type,
-			propertyEncode(program, target),
-		);
-	}
-	if (target?.kind === "Union") {
-		return toJson(program, value, memberFor(target, value), encode);
-	}
-	if (Array.isArray(value)) {
-		const item =
-			target && isArrayModel(target) ? target.indexer?.value : undefined;
-		return value.map((entry) => toJson(program, entry, item));
-	}
-	const typed = value as Value;
-	if (isValue(typed)) {
-		const scalars = target?.kind === "Scalar" ? baseScalars(target) : [];
-		const encodes = scalars.map((scalar) => getEncode(program, scalar));
-		return serializeValueAsJson(
-			program,
-			typed,
-			typed.type,
-			encode ?? encodes.find((found) => found !== undefined),
-		);
-	}
-	const model = target?.kind === "Model" ? target : undefined;
-	const properties = new Map(
-		(model ? [...walkPropertiesInherited(model)] : []).map((property) => [
-			resolveEncodedName(program, property, "application/json"),
-			property,
-		]),
-	);
-	return Object.fromEntries(
-		Object.entries(value).map(([key, item]) => [
-			key,
-			toJson(program, item, properties.get(key) ?? model?.indexer?.value),
-		]),
-	);
 }
 
 function isOperation(type: Type): type is Operation {
@@ -303,6 +186,7 @@ export function $toolPreset(
 		description,
 		...(effect === undefined ? {} : { effect: toToolEffect(effect) }),
 	};
+	// The values stay as TypeSpec gives them, until getToolPresets knows how their inputs encode them.
 	// TypeSpec runs the decorator closest to the operation first.
 	const presets = context.program.stateMap(StateKeys.toolPreset);
 	presets.set(target, [preset, ...(presets.get(target) ?? [])]);
