@@ -7,8 +7,6 @@ import {
 	getTypeName,
 	type Operation,
 	type Program,
-	resolveEncodedName,
-	walkPropertiesInherited,
 } from "@typespec/compiler";
 import {
 	getAllHttpServices,
@@ -17,6 +15,7 @@ import {
 	type HttpVerb,
 } from "@typespec/http";
 import { resolveOperationId } from "@typespec/openapi";
+import type { Format } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import {
@@ -31,6 +30,7 @@ import {
 	type ToolPreset,
 } from "./decorators.js";
 import {
+	bodyPropertiesOf,
 	deriveInputSchema,
 	getOpenApiDocuments,
 	type InputSchema,
@@ -108,9 +108,47 @@ const EFFECT_HINTS: Record<
 	Destroy: { readOnlyHint: false, destructiveHint: true },
 };
 
+/** TypeSpec takes any pattern JavaScript can read. Unicode mode refuses some of those, such as `\\-`. */
+const patternEngine = Object.assign(
+	(pattern: string): RegExp => {
+		try {
+			return new RegExp(pattern, "u");
+		} catch {
+			return new RegExp(pattern);
+		}
+	},
+	{ code: "new RegExp" },
+);
+
+function numberBetween(minimum: number, maximum: number): Format {
+	return {
+		type: "number",
+		validate: (value: number) => value >= minimum && value <= maximum,
+	};
+}
+
 // OpenAPI has formats of its own, such as `decimal`. Those say nothing here.
-const ajv = new Ajv2020({ strict: false, logger: false });
+const ajv = new Ajv2020({
+	strict: false,
+	logger: false,
+	code: { regExp: patternEngine },
+});
 addFormats(ajv);
+for (const bits of [8, 16]) {
+	ajv.addFormat(
+		`int${bits}`,
+		numberBetween(-(2 ** (bits - 1)), 2 ** (bits - 1) - 1),
+	);
+}
+for (const bits of [8, 16, 32, 64]) {
+	ajv.addFormat(`uint${bits}`, numberBetween(0, 2 ** bits - 1));
+}
+ajv.addFormat("http-date", (value) => {
+	const time = Date.parse(value);
+	return !Number.isNaN(time) && new Date(time).toUTCString() === value;
+});
+// A `plainTime` has no time zone, and the format `time` asks for one.
+ajv.addFormat("time", addFormats.get("iso-time"));
 
 export function toSnakeCase(name: string): string {
 	return name
@@ -137,20 +175,6 @@ function deriveAnnotations(
 		...(idempotent === undefined ? {} : { idempotentHint: idempotent }),
 		...(openWorld === undefined ? {} : { openWorldHint: openWorld }),
 	};
-}
-
-function bodyProperties(
-	program: Program,
-	httpOperation: HttpOperation,
-): string[] {
-	const body = httpOperation.parameters.body;
-	if (body?.bodyKind !== "single" || body.type.kind !== "Model") {
-		return [];
-	}
-
-	return [...walkPropertiesInherited(body.type)].map((property) =>
-		resolveEncodedName(program, property, "application/json"),
-	);
 }
 
 function parameterNames(
@@ -186,7 +210,9 @@ function deriveBinding(
 		pathParameters: parameterNames(program, httpOperation, "path"),
 		queryParameters: parameterNames(program, httpOperation, "query"),
 		headerParameters: parameterNames(program, httpOperation, "header"),
-		bodyProperties: bodyProperties(program, httpOperation),
+		bodyProperties: bodyPropertiesOf(program, httpOperation).map(
+			([name]) => name,
+		),
 		...(Object.keys(renamed).length === 0 ? {} : { wireNames: renamed }),
 	};
 }
@@ -255,7 +281,14 @@ function deriveTools(
 		binding: deriveBinding(program, httpOperation),
 	};
 
-	const presets = getToolPresets(program, operation);
+	const inputProperties = new Map([
+		...bodyPropertiesOf(program, httpOperation),
+		...httpOperation.parameters.parameters.map(
+			(parameter) =>
+				[inputNameOf(program, parameter), parameter.param] as const,
+		),
+	]);
+	const presets = getToolPresets(program, operation, inputProperties);
 	if (presets.length > 0) {
 		const tools = presets.map((preset) =>
 			diagnostics.pipe(applyPreset(request, preset, operation)),
