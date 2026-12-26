@@ -1,15 +1,12 @@
-import {
-	type DecoratorContext,
-	type EnumMember,
-	type Interface,
-	isValue,
-	type ModelProperty,
-	type Namespace,
-	type Operation,
-	type Program,
-	serializeValueAsJson,
-	type Type,
-	type Value,
+import type {
+	DecoratorContext,
+	EnumMember,
+	Interface,
+	ModelProperty,
+	Namespace,
+	Operation,
+	Program,
+	Type,
 } from "@typespec/compiler";
 import { reportDiagnostic, StateKeys } from "./lib.js";
 
@@ -27,12 +24,16 @@ const OVERRIDE_KEYS = [
 	StateKeys.toolDescription,
 	StateKeys.toolEffect,
 	StateKeys.toolIdempotent,
+	StateKeys.toolOpenWorld,
 	StateKeys.toolPreset,
 ];
 
 export interface ToolPreset {
 	name: string;
-	/** The JSON value of each input the tool fills in itself, by its name in the tool. */
+	/**
+	 * The value of each input the tool fills in itself, by its name in the tool.
+	 * It is as TypeSpec gives it to a decorator: plain JSON, or a value such as an enum member or a date.
+	 */
 	inputs: Record<string, unknown>;
 	description: string;
 	/** Only when the tool has another effect than its operation. */
@@ -48,23 +49,6 @@ function toToolEffect({ name }: EnumMember): ToolEffect {
 		throw new Error(`Unknown ToolEffect member ${name}`);
 	}
 	return name;
-}
-
-/** TypeSpec hands a decorator plain JSON, except for a value such as an enum member or a date. */
-function toJson(program: Program, value: unknown): unknown {
-	if (typeof value !== "object" || value === null) {
-		return value;
-	}
-	if (Array.isArray(value)) {
-		return value.map((item) => toJson(program, item));
-	}
-	const typed = value as Value;
-	if (isValue(typed)) {
-		return serializeValueAsJson(program, typed, typed.type);
-	}
-	return Object.fromEntries(
-		Object.entries(value).map(([key, item]) => [key, toJson(program, item)]),
-	);
 }
 
 function isOperation(type: Type): type is Operation {
@@ -200,12 +184,7 @@ export function $toolPreset(
 
 	const preset: ToolPreset = {
 		name,
-		inputs: Object.fromEntries(
-			Object.entries(inputs).map(([input, value]) => [
-				input,
-				toJson(context.program, value),
-			]),
-		),
+		inputs,
 		description,
 		...(effect === undefined ? {} : { effect: toToolEffect(effect) }),
 	};

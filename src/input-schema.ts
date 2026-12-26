@@ -3,11 +3,19 @@ import {
 	createDiagnosticCollector,
 	type Diagnostic,
 	getTypeName,
+	type ModelProperty,
 	type Namespace,
 	type Program,
+	resolveEncodedName,
 	walkPropertiesInherited,
 } from "@typespec/compiler";
-import type { HttpOperation, HttpOperationParameter } from "@typespec/http";
+import {
+	type HttpOperation,
+	type HttpOperationParameter,
+	isBodyRoot,
+	isMetadata,
+	isStatusCode,
+} from "@typespec/http";
 import { getOpenAPI3 } from "@typespec/openapi3";
 import { getToolInputName } from "./decorators.js";
 import { createDiagnostic } from "./lib.js";
@@ -330,6 +338,31 @@ export function inputNameOf(
 	return getToolInputName(program, parameter.param) ?? parameter.name;
 }
 
+/**
+ * The fields of the body by their name in it, also those a caller can't write.
+ * The model of a `@bodyRoot` holds parameters too, and those go elsewhere in the request.
+ */
+export function bodyPropertiesOf(
+	program: Program,
+	{ parameters: { body } }: HttpOperation,
+): [string, ModelProperty][] {
+	if (body?.type.kind !== "Model") {
+		return [];
+	}
+	const holdsParameters =
+		body.property !== undefined && isBodyRoot(program, body.property);
+	const isParameter = (property: ModelProperty) =>
+		holdsParameters &&
+		isMetadata(program, property) &&
+		!isStatusCode(program, property);
+	return [...walkPropertiesInherited(body.type)]
+		.filter((property) => !isParameter(property))
+		.map((property) => [
+			resolveEncodedName(program, property, "application/json"),
+			property,
+		]);
+}
+
 export function deriveInputSchema(
 	program: Program,
 	document: JsonObject,
@@ -391,17 +424,16 @@ export function deriveInputSchema(
 	}
 
 	const body = httpOperation.parameters.body;
-	if (body?.type.kind === "Model") {
-		for (const property of walkPropertiesInherited(body.type)) {
-			if (getToolInputName(program, property) === undefined) continue;
-			diagnostics.add(
-				createDiagnostic({
-					code: "tool-input-name-on-body",
-					target: property,
-					format: { operation: getTypeName(operation), name: property.name },
-				}),
-			);
-		}
+	const declaredBody = bodyPropertiesOf(program, httpOperation);
+	for (const [, property] of declaredBody) {
+		if (getToolInputName(program, property) === undefined) continue;
+		diagnostics.add(
+			createDiagnostic({
+				code: "tool-input-name-on-body",
+				target: property,
+				format: { operation: getTypeName(operation), name: property.name },
+			}),
+		);
 	}
 	if (body !== undefined) {
 		const isJson =
@@ -466,6 +498,27 @@ export function deriveInputSchema(
 			if (isJsonObject(property)) {
 				inputSchema.properties[name] = property;
 			}
+		}
+		// The binding still lists the fields that the schema leaves out.
+		const unlisted = declaredBody
+			.map(([name]) => name)
+			.filter((name) => !bodyNames.includes(name));
+		for (const { type, param } of httpOperation.parameters.parameters) {
+			const name = getToolInputName(program, param);
+			if (
+				name === undefined ||
+				!PARAMETER_LOCATIONS.has(type) ||
+				!unlisted.includes(name)
+			) {
+				continue;
+			}
+			diagnostics.add(
+				createDiagnostic({
+					code: "input-name-clash",
+					target: operation,
+					format: { operation: getTypeName(operation), name },
+				}),
+			);
 		}
 		if (Array.isArray(bodySchema.required)) {
 			inputSchema.required.push(...bodySchema.required.filter(isString));
