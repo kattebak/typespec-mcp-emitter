@@ -91,7 +91,8 @@ function scalarToJson(
 		const iso = String(write({ ...encode, encoding: "rfc3339" }));
 		const seconds = Date.parse(iso) / 1000;
 		if (encode.encoding === "unixTimestamp") {
-			return seconds;
+			// Only a point in time has a Unix time: a plain date stays text.
+			return typeof write(encode) === "number" ? seconds : iso;
 		}
 		return Number.isInteger(seconds) ? write(encode) : iso;
 	}
@@ -123,11 +124,12 @@ export function toJson(
 		if (typed.valueKind !== "ScalarValue") {
 			return serializeValueAsJson(program, typed, typed.type);
 		}
-		const scalar = target?.kind === "Scalar" ? target : typed.scalar;
+		const targetEncode =
+			target?.kind === "Scalar" ? scalarEncode(program, target) : undefined;
 		return scalarToJson(
 			program,
 			typed,
-			encode ?? scalarEncode(program, scalar),
+			encode ?? targetEncode ?? scalarEncode(program, typed.scalar),
 		);
 	}
 
